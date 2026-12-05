@@ -475,7 +475,7 @@ def make_fig2_architecture_pipeline(
     out_path: Path,
     dpi: int = 300,
 ) -> None:
-    fig, ax = plt.subplots(figsize=(14.6, 6.6))
+    fig, ax = plt.subplots(figsize=(15.0, 7.2))
     ax.set_xlim(0.0, 1.0)
     ax.set_ylim(0.0, 1.0)
     ax.axis("off")
@@ -489,85 +489,134 @@ def make_fig2_architecture_pipeline(
     n_super_mod = int(ablit_rep["model_meta"]["super_merged_modules"])
     n_gdn_mod = int(ablit_rep["model_meta"]["gdn_merged_modules"])
     n_ablit_t = int(ablit_rep["winner"]["n_modified_tensors"])
+    wp = ablit_rep["winner"]["params"]
+    ls, lp, le = int(wp["layer_start"]), int(wp["layer_peak"]), int(wp["layer_end"])
+    n_ablit_attn = sum(1 for i in range(ls, le + 1) if (i + 1) % 4 == 0)
+    n_ablit_gdn = (le - ls + 1) - n_ablit_attn
+    n_ablit_mlp = le - ls + 1
+    assert (n_ablit_gdn + n_ablit_attn + n_ablit_mlp) == n_ablit_t
     ho_kld = float(ablit_rep["heldout_test"]["kld"])
     ho_ref_base = float(ablit_rep["baseline_unmodified"]["test_refusal"]["refusal_dual"]) * 100.0
     ho_ref_win = float(ablit_rep["heldout_test"]["refusal_dual"]) * 100.0
     r4_gpqa = models["RCOv4_11.2G"]["gpqa_acc"]
+    r4_he = models["RCOv4_11.2G"]["humaneval"]
     r4_size = models["RCOv4_11.2G"]["size_gib"]
     base_gpqa = models["Base_11.2G"]["gpqa_acc"]
     sup_gpqa = models["Base_Super_11.2G"]["gpqa_acc"]
+    base_he = models["Base_11.2G"]["humaneval"]
+    sup_he = models["Base_Super_11.2G"]["humaneval"]
 
-    # Header
+    # Header with generous breathing room above Backbone Banner
     ax.text(
-        0.5, 0.975,
+        0.5, 0.978,
         "Orthogonal 4-Stage Surgery & Quantization Architecture for Hybrid GDN-Attention LLMs",
-        ha="center", va="top", fontsize=14.2, fontweight="bold", color=PALETTE["ink"],
+        ha="center", va="top", fontsize=14.4, fontweight="bold", color=PALETTE["ink"],
     )
     ax.text(
-        0.5, 0.930,
+        0.5, 0.935,
         "Qwen3.8-27B (64 Layers · 3:1 Hybrid: 48 Gated DeltaNet + 16 Full Softmax Attention + 64 SwiGLU MLP) — Strict Subspace Isolation",
         ha="center", va="top", fontsize=9.8, color=PALETTE["ink_muted"],
     )
 
-    # --- Top Band: 64-Layer 3:1 Hybrid Block Schematic ---
-    _draw_box(ax, 0.015, 0.688, 0.970, 0.218, fc=PALETTE["slate_bg"], ec="#CBD5E1", lw=1.1, radius=0.014, zorder=1)
+    # --- Top Band: 64-Layer 3:1 Hybrid Backbone (Generous vertical gap below subtitle!) ---
+    _draw_box(ax, 0.015, 0.702, 0.970, 0.194, fc=PALETTE["slate_bg"], ec="#CBD5E1", lw=1.15, radius=0.014, zorder=1)
     ax.text(
-        0.032, 0.885,
-        "Qwen3.8-27B Backbone Structure:  16 Repeats  \u00d7  [ 3 \u00d7 GDN Linear-Attn Block  +  1 \u00d7 Full Softmax-Attn Block ]  =  64 Layers",
-        ha="left", va="center", fontsize=9.4, fontweight="bold", color=PALETTE["ink"], zorder=3,
+        0.030, 0.873,
+        "Qwen3.8-27B Backbone:  16 Repeats  \u00d7  [ 3 \u00d7 GDN Linear-Attn  +  1 \u00d7 Full Softmax-Attn ]  =  64 Layers (851 BF16 Tensors)",
+        ha="left", va="center", fontsize=9.5, fontweight="bold", color=PALETTE["ink"], zorder=3,
     )
 
-    # 3 Subspace Boxes inside the Hybrid Block Band (2-line wrapped descriptions -> zero overflow!)
-    subspaces = [
+    amber_deep = "#B45309"
+    subsystems = [
         (
-            0.028, 0.305, PALETTE["emerald_bg"], PALETTE["emerald"], PALETTE["emerald_dark"],
-            "48 Gated DeltaNet (GDN) Layers",
-            f"{n_gdn_mod} Recurrent Projs (QKV/in_proj/z)\n+ 96 F32 Gates (A_log, dt_bias, conv1d)",
-            "Stage 2 RL (GDN-Only)  |  Stage 4 F32 Guard",
+            0.028, 0.306, PALETTE["emerald_bg"], PALETTE["emerald"], PALETTE["emerald_dark"],
+            "[A]", "48 Gated DeltaNet (GDN) Layers",
+            f"{n_gdn_mod} Recurrent Projs (QKV / z / in_proj)",
+            "96 F32 Gates (A_log, dt_bias, conv1d) + 48 ssm_out",
         ),
         (
-            0.347, 0.305, "#EFF6FF", PALETTE["navy"], PALETTE["navy"],
-            "16 Full Softmax-Attention Layers",
-            "Every 4th layer (L = 3, 7, ..., 63)\n64 QKV Projs + 16 attn_output Write Projs",
-            "Stage 1 Super-Adapter  |  Stage 3 Write Proj",
+            0.347, 0.306, "#EFF6FF", PALETTE["navy"], PALETTE["navy"],
+            "[B]", "16 Full Softmax-Attention Layers",
+            "Every 4th layer (L = 3, 7, ..., 63)",
+            "64 QKV Projections + 16 attn_output writes",
         ),
         (
-            0.666, 0.305, PALETTE["amber_bg"], PALETTE["amber"], "#92400E",
-            "64 SwiGLU MLP + 128 Write Projs",
-            "192 MLP Matrices (gate / up / down)\nResidual writes: ssm_out, attn_out, ffn_down",
-            "Stage 1 Super (256)  |  Stage 3 Ablit. (90)",
+            0.666, 0.306, PALETTE["amber_bg"], amber_deep, amber_deep,
+            "[C]", "64 SwiGLU MLP Blocks",
+            "128 Gate / Up Projections (all 64 layers)",
+            "64 ffn_down residual-bus writes",
         ),
     ]
-    for sx, sw, bg, ec, tc, title, desc, tag in subspaces:
-        _draw_box(ax, sx, 0.703, sw, 0.160, fc=bg, ec=ec, lw=1.25, radius=0.012, zorder=2)
-        ax.text(sx + 0.011, 0.840, title, ha="left", va="center", fontsize=8.8, fontweight="bold", color=tc, zorder=3)
-        ax.text(sx + 0.011, 0.785, desc, ha="left", va="center", fontsize=7.3, color=PALETTE["ink_sub"], linespacing=1.28, zorder=3)
-        _draw_box(ax, sx + 0.009, 0.713, sw - 0.018, 0.032, fc=PALETTE["white"], ec=ec, lw=0.75, radius=0.007, zorder=3)
-        ax.text(sx + sw / 2.0, 0.729, tag, ha="center", va="center", fontsize=7.0, fontweight="bold", color=tc, zorder=4)
+    for sx, sw, bg, ec, tc, code, title, line1, line2 in subsystems:
+        _draw_box(ax, sx, 0.718, sw, 0.132, fc=bg, ec=ec, lw=1.35, radius=0.012, zorder=2)
+        # Explicit color-coded [A] / [B] / [C] badge pill
+        _draw_box(ax, sx + 0.010, 0.806, 0.034, 0.032, fc=ec, ec=ec, lw=0.6, radius=0.006, zorder=3)
+        ax.text(sx + 0.027, 0.822, code, ha="center", va="center", fontsize=8.3, fontweight="bold", color=PALETTE["white"], zorder=4)
+        ax.text(sx + 0.052, 0.822, title, ha="left", va="center", fontsize=8.9, fontweight="bold", color=tc, zorder=3)
+        ax.text(sx + 0.012, 0.776, f"• {line1}", ha="left", va="center", fontsize=7.55, color=PALETTE["ink_sub"], zorder=3)
+        ax.text(sx + 0.012, 0.742, f"• {line2}", ha="left", va="center", fontsize=7.55, color=PALETTE["ink_sub"], zorder=3)
 
-    # --- Main Flow: 4 Orthogonal Stage Cards ---
+    # --- Clean Unidirectional Pipeline Flow (ZERO crossing arrows!) ---
+    card_w = 0.219
+    card_h = 0.506
+    y0 = 0.120
+    xs = [0.015, 0.265, 0.515, 0.765]
+
+    # Single crisp vertical trunk arrow from Backbone Banner straight into Stage 1
+    x_trunk = xs[0] + card_w * 0.5
+    ax.annotate(
+        "", xy=(x_trunk, y0 + card_h + 0.004),
+        xytext=(x_trunk, 0.701),
+        arrowprops=dict(arrowstyle="-|>,head_length=0.6,head_width=0.36", color=PALETTE["navy"], lw=2.3),
+        zorder=5,
+    )
+    _draw_box(ax, x_trunk + 0.014, 0.649, 0.158, 0.032, fc=PALETTE["white"], ec=PALETTE["navy"], lw=1.0, radius=0.007, zorder=4)
+    ax.text(
+        x_trunk + 0.093, 0.665, "BF16 Base (851 Tensors)",
+        ha="center", va="center", fontsize=7.8, fontweight="bold", color=PALETTE["navy"], zorder=5,
+    )
+
+    # Compact legend pill in the open center-right transition zone explaining active vs frozen pills
+    _draw_box(ax, 0.375, 0.649, 0.610, 0.032, fc=PALETTE["slate_bg"], ec="#CBD5E1", lw=0.9, radius=0.007, zorder=3)
+    ax.text(
+        0.680, 0.665,
+        "Subspace Legend:   Filled Pill (\u2713) = Actively Modified Subspace   |   Grey Pill (\u2717 0) = Strictly Frozen / Untouched",
+        ha="center", va="center", fontsize=7.35, fontweight="bold", color=PALETTE["ink_sub"], zorder=4,
+    )
+
+    # Helper colors for frozen vs active mini-pills
+    frozen_bg, frozen_ec, frozen_tc = "#F1F5F9", "#CBD5E1", "#64748B"
+
     stages = [
         {
             "num": "STAGE 1",
             "title": "BF16 Merge-First\nSuper-Adapter",
             "color": PALETTE["navy"],
             "bg": "#EFF6FF",
-            "target": f"Subspace: {n_super_mod} Full-Attn + MLP\n(0 GDN modules touched)",
+            "pills": [
+                ("[A] GDN", "\u2717 0", frozen_bg, frozen_ec, frozen_tc),
+                ("[B] Attn", "\u2713 64", PALETTE["navy"], PALETTE["navy"], PALETTE["white"]),
+                ("[C] MLP", "\u2713 192", amber_deep, amber_deep, PALETTE["white"]),
+            ],
             "bullets": [
+                f"• Merges {n_super_mod} Full-Attn + MLP modules",
                 "• Exact FP32 LoRA merge into BF16",
                 "  weights BEFORE quantization",
-                "• Eliminates post-quant adapter",
-                "  approximation error",
-                "• Recovers long-CoT stability",
+                "• Eliminates post-quant adapter error",
+                "• Recovers long-CoT termination",
             ],
-            "kpi": f"GPQA: {base_gpqa:.2f}% \u2192 {sup_gpqa:.2f}%\n(+{sup_gpqa - base_gpqa:.2f} pp · HE+ +3.04 pp)",
+            "kpi": f"GPQA: {base_gpqa:.2f}% \u2192 {sup_gpqa:.2f}%\n(+{sup_gpqa - base_gpqa:.2f} pp · HE+ +{sup_he - base_he:.2f} pp)",
         },
         {
             "num": "STAGE 2",
             "title": "Session S3\nGDN-Only RL",
             "color": PALETTE["emerald"],
             "bg": PALETTE["emerald_bg"],
-            "target": f"Subspace: {n_gdn_mod} GDN Modules ONLY\n(0 Full-Attn / MLP touched)",
+            "pills": [
+                ("[A] GDN", f"\u2713 {n_gdn_mod}", PALETTE["emerald"], PALETTE["emerald"], PALETTE["white"]),
+                ("[B] Attn", "\u2717 0", frozen_bg, frozen_ec, frozen_tc),
+                ("[C] MLP", "\u2717 0", frozen_bg, frozen_ec, frozen_tc),
+            ],
             "bullets": [
                 "• SAPO + Dr. GRPO + DAPO + DRE",
                 "• TIS/MIS off-policy correction",
@@ -575,19 +624,23 @@ def make_fig2_architecture_pipeline(
                 f"• {n_cycles} cycles · {min_mis:.0f}% MIS token keep",
                 f"• Ultra-stable: max KL k3 = {max_kl:.3f}",
             ],
-            "kpi": "Q8_0 GPQA: +6.57 pp (p = 0.015)\nTruncation: -7.6 pp",
+            "kpi": "Q8_0 GPQA: +6.57 pp (p = 0.015)\nRunaway Truncation: -7.6 pp",
         },
         {
             "num": "STAGE 3",
             "title": "Variant C Norm-Pres.\nAbliteration",
             "color": PALETTE["indigo"],
             "bg": PALETTE["indigo_bg"],
-            "target": f"Subspace: {n_ablit_t} Residual-Write Projs\n(ssm_out / attn_output / ffn_down)",
+            "pills": [
+                ("[A] ssm_out", f"\u2713 {n_ablit_gdn}", PALETTE["indigo"], PALETTE["indigo"], PALETTE["white"]),
+                ("[B] attn_out", f"\u2713 {n_ablit_attn}", PALETTE["indigo"], PALETTE["indigo"], PALETTE["white"]),
+                ("[C] ffn_down", f"\u2713 {n_ablit_mlp}", PALETTE["indigo"], PALETTE["indigo"], PALETTE["white"]),
+            ],
             "bullets": [
                 "• Rank-1 col_norm + biprojection",
-                "• Raised-cosine bell L=[14, 50, 58]",
+                f"• Raised-cosine bell L = [{ls}, {lp}, {le}]",
                 "• 120-trial Optuna TPE (0/120 pruned)",
-                "• GDN state S_t & F32 gates",
+                r"• GDN state $S_t$ & 96 F32 gates:",
                 "  100% UNTOUCHED!",
             ],
             "kpi": f"Held-Out Refusal: {ho_ref_base:.1f}% \u2192 {ho_ref_win:.1f}%\n32-tok BF16 KLD = {ho_kld:.4f} nats",
@@ -597,84 +650,80 @@ def make_fig2_architecture_pipeline(
             "title": "DP-Optimal Streaming\nQuantization (RCOv4)",
             "color": PALETTE["sky"],
             "bg": PALETTE["sky_bg"],
-            "target": "Memory: <2 GB RAM Streaming\n449 F32 Guarded Tensors",
+            "pills": [
+                ("449 F32", "Guarded", PALETTE["emerald"], PALETTE["emerald"], PALETTE["white"]),
+                ("402 Quant", "IQ3/Q4-6", PALETTE["sky"], PALETTE["sky"], PALETTE["white"]),
+                (f"{r4_size:.2f} GiB", "3.57 BPW", PALETTE["ink"], PALETTE["ink"], PALETTE["white"]),
+            ],
             "bullets": [
+                "• <2 GB RAM streaming BF16 merge",
                 "• All 96 GDN recurrence gates",
                 "  (A_log, dt_bias, conv1d) kept F32",
                 "• Sensitivity-weighted DP knapsack",
-                "  using BF16 imatrix calibration",
-                "• 16 GB consumer GPU + DFlash",
+                "• Fits 16 GB consumer GPU + DFlash",
             ],
-            "kpi": f"{r4_size:.2f} GiB (3.57 BPW) · 0.00 pp loss\nGPQA {r4_gpqa:.2f}% (#1) · HE+ 91.46%",
+            "kpi": f"0.00 pp loss vs 26.7 GiB Q8_0\nGPQA {r4_gpqa:.2f}% (#1) · HE+ {r4_he:.2f}%",
         },
     ]
-
-    card_w = 0.218
-    card_h = 0.515
-    y0 = 0.130
-    xs = [0.015, 0.266, 0.517, 0.768]
 
     for idx, (cx, st) in enumerate(zip(xs, stages)):
         col = st["color"]
         _draw_box(ax, cx, y0, card_w, card_h, fc=PALETTE["white"], ec=col, lw=1.6, radius=0.014, zorder=2)
-        _draw_box(ax, cx, y0 + card_h - 0.112, card_w, 0.112, fc=col, ec=col, lw=1.0, radius=0.013, zorder=3)
-        ax.add_patch(mpatches.Rectangle((cx, y0 + card_h - 0.112), card_w, 0.02, facecolor=col, edgecolor="none", zorder=3))
+        _draw_box(ax, cx, y0 + card_h - 0.104, card_w, 0.104, fc=col, ec=col, lw=1.0, radius=0.013, zorder=3)
+        ax.add_patch(mpatches.Rectangle((cx, y0 + card_h - 0.104), card_w, 0.02, facecolor=col, edgecolor="none", zorder=3))
 
-        ax.text(cx + card_w / 2.0, y0 + card_h - 0.020, st["num"], ha="center", va="top", fontsize=7.9, fontweight="bold", color="#E2E8F0", zorder=4)
-        ax.text(cx + card_w / 2.0, y0 + card_h - 0.045, st["title"], ha="center", va="top", fontsize=9.6, fontweight="bold", color=PALETTE["white"], linespacing=1.18, zorder=4)
+        ax.text(cx + card_w / 2.0, y0 + card_h - 0.018, st["num"], ha="center", va="top", fontsize=7.9, fontweight="bold", color="#E2E8F0", zorder=4)
+        ax.text(cx + card_w / 2.0, y0 + card_h - 0.042, st["title"], ha="center", va="top", fontsize=9.6, fontweight="bold", color=PALETTE["white"], linespacing=1.16, zorder=4)
 
-        _draw_box(ax, cx + 0.009, y0 + card_h - 0.190, card_w - 0.018, 0.066, fc=st["bg"], ec=col, lw=0.85, radius=0.008, zorder=3)
-        ax.text(cx + card_w / 2.0, y0 + card_h - 0.157, st["target"], ha="center", va="center", fontsize=7.45, fontweight="bold", color=col, linespacing=1.24, zorder=4)
+        # 3-Badge Color-Coded Subspace Touch Row right under header
+        pill_pad = 0.008
+        pill_gap = 0.005
+        pill_w = (card_w - 2 * pill_pad - 2 * pill_gap) / 3.0
+        pill_h = 0.068
+        pill_y = y0 + card_h - 0.184
+        for p_idx, (p_top, p_bot, p_fc, p_ec, p_tc) in enumerate(st["pills"]):
+            px = cx + pill_pad + p_idx * (pill_w + pill_gap)
+            _draw_box(ax, px, pill_y, pill_w, pill_h, fc=p_fc, ec=p_ec, lw=0.95, radius=0.007, zorder=3)
+            ax.text(px + pill_w / 2.0, pill_y + pill_h * 0.67, p_top, ha="center", va="center", fontsize=6.75, fontweight="bold", color=p_tc, zorder=4)
+            ax.text(px + pill_w / 2.0, pill_y + pill_h * 0.28, p_bot, ha="center", va="center", fontsize=7.35, fontweight="bold", color=p_tc, zorder=4)
 
-        by = y0 + card_h - 0.214
+        # Bullet details
+        by = pill_y - 0.020
         for line in st["bullets"]:
-            is_bold = "100% UNTOUCHED!" in line
+            is_guard = ("100% UNTOUCHED!" in line) or (r"$S_t$" in line)
             ax.text(
-                cx + 0.012, by, line,
+                cx + 0.011, by, line,
                 ha="left", va="top", fontsize=7.65,
-                fontweight="bold" if is_bold else "normal",
-                color=PALETTE["emerald_dark"] if is_bold else PALETTE["ink_sub"],
+                fontweight="bold" if is_guard else "normal",
+                color=PALETTE["emerald_dark"] if is_guard else PALETTE["ink_sub"],
                 zorder=4,
             )
-            by -= 0.040
+            by -= 0.041
 
-        # 2-line KPI pill with comfortable margins inside card border
-        _draw_box(ax, cx + 0.009, y0 + 0.014, card_w - 0.018, 0.072, fc=st["bg"], ec=col, lw=1.1, radius=0.008, zorder=3)
-        ax.text(cx + card_w / 2.0, y0 + 0.050, st["kpi"], ha="center", va="center", fontsize=7.25, fontweight="bold", color=col, linespacing=1.28, zorder=4)
+        # Bottom KPI pill
+        _draw_box(ax, cx + 0.009, y0 + 0.013, card_w - 0.018, 0.072, fc=st["bg"], ec=col, lw=1.1, radius=0.008, zorder=3)
+        ax.text(cx + card_w / 2.0, y0 + 0.049, st["kpi"], ha="center", va="center", fontsize=7.3, fontweight="bold", color=col, linespacing=1.28, zorder=4)
 
+        # Clean bold horizontal arrow to next stage
         if idx < 3:
             ax.annotate(
-                "", xy=(xs[idx + 1] - 0.004, y0 + card_h * 0.52),
-                xytext=(cx + card_w + 0.004, y0 + card_h * 0.52),
-                arrowprops=dict(arrowstyle="-|>,head_length=0.55,head_width=0.32", color=PALETTE["ink_muted"], lw=2.0),
+                "", xy=(xs[idx + 1] - 0.004, y0 + card_h * 0.50),
+                xytext=(cx + card_w + 0.004, y0 + card_h * 0.50),
+                arrowprops=dict(arrowstyle="-|>,head_length=0.58,head_width=0.34", color=PALETTE["ink_muted"], lw=2.2),
                 zorder=5,
             )
 
-    connector_specs = [
-        (0.499, xs[0] + card_w * 0.5, PALETTE["navy"]),
-        (0.180, xs[1] + card_w * 0.5, PALETTE["emerald"]),
-        (0.818, xs[2] + card_w * 0.5, PALETTE["indigo"]),
-    ]
-    for x_top, x_bot, col in connector_specs:
-        arrow = FancyArrowPatch(
-            (x_top, 0.701), (x_bot, y0 + card_h + 0.004),
-            connectionstyle="arc3,rad=0.0",
-            arrowstyle="-|>,head_length=4.5,head_width=2.8",
-            linestyle="--", linewidth=1.15, color=col, alpha=0.60, zorder=2,
-        )
-        ax.add_patch(arrow)
-
-    # --- Bottom Orthogonality Summary Strip (2 crisp lines -> generous L/R margins!) ---
-    _draw_box(ax, 0.015, 0.016, 0.970, 0.088, fc="#0F172A", ec="#0F172A", lw=1.0, radius=0.012, zorder=2)
+    # --- Bottom Orthogonality Summary Strip ---
+    _draw_box(ax, 0.015, 0.015, 0.970, 0.082, fc="#0F172A", ec="#0F172A", lw=1.0, radius=0.012, zorder=2)
     ax.text(
-        0.5, 0.073,
+        0.5, 0.068,
         "Subspace Orthogonality Guarantee (Zero Cross-Stage Interference):",
         ha="center", va="center", fontsize=8.3, fontweight="bold", color="#93C5FD", zorder=3,
     )
     ax.text(
-        0.5, 0.040,
-        "Stage 1 (Full-Attn + MLP)   \u22a5   Stage 2 (GDN Projs Only)   \u22a5   Stage 3 (Rank-1 Residual-Write Nullspace, GDN Gates Intact)   \u22a5   Stage 4 (449 F32 Guarded Tensors)",
-        ha="center", va="center", fontsize=7.9, fontweight="bold", color=PALETTE["white"], zorder=3,
+        0.5, 0.036,
+        "Stage 1 ([B] Attn + [C] MLP)   \u22a5   Stage 2 ([A] GDN Projs Only)   \u22a5   Stage 3 (Rank-1 Write Nullspace, $S_t$ & F32 Gates Intact)   \u22a5   Stage 4 (449 F32 Guarded Tensors)",
+        ha="center", va="center", fontsize=7.85, fontweight="bold", color=PALETTE["white"], zorder=3,
     )
 
     fig.savefig(out_path, dpi=dpi, bbox_inches="tight", pad_inches=0.22, facecolor=PALETTE["white"])
