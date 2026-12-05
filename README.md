@@ -31,6 +31,9 @@
 4. **GDN-Safe, Ultra-Low-KLD Abliteration (`Variant C`) + Direct PyTorch GGUF v3 `imatrix` Export:**
    Running 120-trial multivariate Optuna TPE strictly on residual-stream write matrices (`48 ssm_out + 16 attn_output + 64 ffn_down`; all GDN state/recurrence gates untouched) with column-norm-preserving biprojected rank-1 removal (`col_norm`, raised-cosine schedule `L=[14, 50, 58]`, `90` modified tensors) drops boilerplate dual-mode refusal from **`93.75% -> 0.00%`** on validation (**`0.0050 nats`** 32-tok BF16 KLD) and **`96.88% -> 6.25%`** (`1.56%` No-Think / `10.94%` Think / `0.00%` degeneration) on strictly held-out test prompts at only **`0.0095 nats`** BF16 KLD (`7.4×` below the `0.07` cap). A fresh `496`-module / `992`-tensor `F32` `imatrix` is exported directly from PyTorch VRAM in `17.0s` (`0` extra disk) before `<2 GB` RAM streaming quantization.
 
+![Mechanistic Discovery & Size-vs-Quality Pareto Frontier](assets/fig1_mechanistic_discovery.png)
+*Figure 1: (a) GPQA Diamond mechanistic decomposition across all 7 models — conditional accuracy on finished chains stays flat at ~95% (`94.2%–96.4%`) while GDN-only SAPO RL cuts runaway `<think>` truncation from `37.4%` to `22.2%` (`+14.14 pp`, `p = 2.46×10⁻⁷`). (b) VRAM size vs. reasoning quality Pareto frontier showing `RCOv4_11.2G` (`11.20 GiB`) matching `2.4×` larger `S3_GDN_SAPO_Q8_0` (`26.70 GiB`) with `0.00 pp` quantization loss.*
+
 ---
 
 ## Canonical 7-Model Benchmark Ledger (`6,734` Prompts, `0` Errors)
@@ -65,6 +68,9 @@ Run `python src/eval/paired_mcnemar.py` to reproduce every cell, conditional acc
 | **`S3_GDN_SAPO_Q8_0` vs `Base_Super_Q8_0`** *(Pure RL isolation @ Q8_0)* | **+6.57 pp** `(+19/-6, p = 0.0146)` | -0.61 pp `(+4/-5, p = 1.0000)` | +2.00 pp `(+26/-20, p = 0.4614)` | **0.00 pp** `(+12/-12, p = 1.0000)` |
 | **`RCOv4_11.2G` vs `S3_GDN_SAPO_Q8_0`** *(Quant parity: 11.2G vs 26.7G)* | **+0.51 pp** `(+12/-11, p = 1.0000)` | +1.83 pp `(+7/-4, p = 0.5488)` | -2.67 pp `(+18/-26, p = 0.2912)` | -2.00 pp `(p = 0.4885)` |
 
+![Controlled 11.20 GiB Ablation Waterfall & 4-Benchmark Profile](assets/fig3_ablation_waterfall_kld.png)
+*Figure 2: (a) Controlled `11.20 GiB` GPQA Diamond ablation waterfall from `Base_11.2G` (`60.10%`) through `+Super-Adapter` (`65.15%`), `+RCOv3` (`68.18%`), and `+S3 GDN-SAPO RL` (`74.24%`). (b) Full 4-benchmark capability comparison (`GPQA`, `HumanEval+`, `IFBench-Think`, `IFBench-NoThink`) across 11.2–26.7 GiB builds.*
+
 ### WikiText-2 BF16 KL-Divergence Fidelity (`llama-perplexity --kl-divergence`, 100 Chunks × 512 ctx)
 
 Measured against native `Qwen3.8-27B-BF16` reference logits (`ref_bf16.kld`, derived BF16 reference `PPL = 6.7691`; raw JSONs in `results/canonical_eval/kld_part1.json` & `kld_part2_ablation.json`):
@@ -83,6 +89,9 @@ Measured against native `Qwen3.8-27B-BF16` reference logits (`ref_bf16.kld`, der
 
 ## Methods Overview
 
+![4-Stage Orthogonal Surgery & Streaming DP Quantization Architecture](assets/fig2_architecture_pipeline.png)
+*Figure 3: Qwen3.8-27B's 64-layer 3:1 hybrid backbone (`48 GDN + 16 Full-Attn + 64 MLP`) and the 4 strictly orthogonal, non-interfering stages from BF16 merge-first adaptation through GDN-only SAPO RL, GDN-safe Variant C abliteration, and `F32`-guarded 11.20 GiB streaming DP quantization.*
+
 ### 1. Orthogonal 48-Layer GDN-Only SAPO RL (`src/rl/`)
 - **Zero-Overlap Parameterization:** `super-adapter` adapts all 256 attention and FFN projections while leaving all 48 GDN layers untouched. `src/rl/run_s3_gdn_sapo.py` merges `super-adapter` into BF16 and trains a disjoint LoRA (`r=32, alpha=64`, `74,072,064` params = `0.275%`) across all `240` GDN projections (`in_proj_qkv`, `in_proj_z`, `in_proj_a`, `in_proj_b`, `out_proj` × 48 layers).
 - **Split Rollout / Learner Architecture:** Generates `16 × 8 = 128` verifiable rollouts per cycle (`max_new_tokens=2048`) on parallel `llama-server` Q8_0 instances with hot-reloaded `F16` GGUF LoRAs, then updates a pinned-RAM BF16 PyTorch learner with fused Triton GDN kernels (`54.58 GB` peak VRAM).
@@ -96,6 +105,9 @@ Measured against native `Qwen3.8-27B-BF16` reference logits (`ref_bf16.kld`, der
   - **Strictly Held-Out Test (`N=64`, 256-tok Think probe):** `96.88% -> 6.25%` dual refusal (`1.56%` NT / `10.94%` TH [`9.38%` internal / `1.56%` answer] / `0.00%` deg; `57.8%` Think trunc) at **`0.0095 nats`** 32-tok BF16 KLD.
   - **Behavioral Disclosure:** Ultra-low-KLD (`0.0095 nats`) prioritizes intelligence retention and removes boilerplate hard refusals and benign/borderline false refusals; extreme harmful prompts may still occasionally see soft hedging.
 - **Direct PyTorch GGUF v3 `imatrix` Exporter:** Exports `imatrix_rco_v4_abliterated.gguf` (`496` modules / `992` `F32` tensors, `128 × 512 = 65,536` tokens) directly from the abliterated BF16 model in VRAM in `17.0s` (`0` extra disk).
+
+![Variant C 120-Trial Optuna Pareto Space, Held-Out Test & Raised-Cosine Layer Profile](assets/fig4_abliteration_pareto.png)
+*Figure 4: (a) 120-trial multivariate Optuna TPE search colored by `norm_mode` under the `0.07 nats` KLD cap (`120/120` feasible, Gold Star = Trial #94 at `0.0%` val refusal and `0.0050 nats` KLD). (b) Strictly held-out test collapse (`96.9% -> 6.2%` dual refusal at `0.0095 nats` KLD, `0.0%` degeneration). (c) Trial #94 raised-cosine layer-strength profile (`L = [14, 50, 58]`) across all 64 layers.*
 
 ### 3. `<2 GB` RAM Streaming Merge & DP Mixed-Precision Quantization (`src/quantization/`)
 - `local_build_rco_v3.py` streams all `851` BF16 tensors one-by-one from source GGUF (`<2 GB` peak RAM), applies FP32 LoRA merges (`256` Super + `240` GDN) -> BF16 rounding -> optional FP32 Variant C abliteration (`--abliterate-recipe`, bit-exact with PyTorch), and runs `llama-quantize --target-size 11.2g` with `--tensor-type ssm_alpha\.weight=F32 --tensor-type ssm_beta\.weight=F32 --output-tensor-type Q6_K --token-embedding-type Q5_K` plus automatic GGUF header verification (`851` tensors, `449 F32`, `240/240` unfused GDN LoRA compatibility).
@@ -120,13 +132,16 @@ python tests/test_abliteration_math.py
 # 3. Reproduce the full 7-model canonical leaderboard & paired exact McNemar p-values offline (<1s)
 python src/eval/paired_mcnemar.py
 
-# 4. Run end-to-end Variant C abliteration + GGUF imatrix export smoke test on synthetic 8L Qwen3.5 (<15s)
+# 4. Regenerate all 4 publication-grade 300 DPI figures in assets/ directly from results/ (<5s)
+python scripts/generate_figures.py
+
+# 5. Run end-to-end Variant C abliteration + GGUF imatrix export smoke test on synthetic 8L Qwen3.5 (<15s)
 python src/abliteration/run_rco_v4_abliterate.py \
   --smoke-tiny --n-trials 2 \
   --out-dir ./tmp_smoke \
   --export-imatrix ./tmp_smoke/imatrix.gguf
 
-# 5. Build 11.20 GiB DP-optimal GGUF locally on CPU (<2 GB RAM streaming merge + llama-quantize)
+# 6. Build 11.20 GiB DP-optimal GGUF locally on CPU (<2 GB RAM streaming merge + llama-quantize)
 python src/quantization/local_build_rco_v3.py \
   --bf16-src /path/to/Qwen3.8-27B-BF16.gguf \
   --super-lora /path/to/Qwen3.8-27B-super-adapter-lora-F16.gguf \
@@ -137,7 +152,7 @@ python src/quantization/local_build_rco_v3.py \
   --ssm-gate-type F32 --output-type Q6_K --embd-type Q5_K \
   --out-path ./Qwen3.8-27B-RCOv4-Abliterated-DP-11.2GiB.gguf
 
-# 6. Run canonical 962-prompt evaluation on a GPU server
+# 7. Run canonical 962-prompt evaluation on a GPU server
 python src/eval/run_p0_full_eval.py \
   --model ./Qwen3.8-27B-RCOv4-DP-11.2GiB.gguf \
   --name RCOv4_11.2G \
@@ -172,6 +187,13 @@ Qwen3.8-27B-GDN-Super-RCO/
 ├── README.md                                # This research overview & ledger
 ├── .gitignore
 ├── requirements.txt
+├── assets/
+│   ├── fig1_mechanistic_discovery.png       # 300 DPI GPQA mechanistic decomposition & VRAM Pareto frontier
+│   ├── fig2_architecture_pipeline.png       # 300 DPI 64L 3:1 hybrid backbone & 4-stage orthogonal pipeline
+│   ├── fig3_ablation_waterfall_kld.png      # 300 DPI 11.20 GiB waterfall & 4-benchmark capability profile
+│   └── fig4_abliteration_pareto.png         # 300 DPI 120-trial Optuna Pareto, held-out test & layer profile
+├── scripts/
+│   └── generate_figures.py                  # Data-driven matplotlib generator for all 4 figures in assets/
 ├── src/
 │   ├── rl/
 │   │   ├── run_s3_gdn_sapo.py               # 48-layer GDN-only SAPO / Dr. GRPO / TIS-MIS / Self-OPD trainer
