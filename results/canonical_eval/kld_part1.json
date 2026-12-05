@@ -1,0 +1,20 @@
+{
+  "dataset": "ppl_eval.txt",
+  "kld_base": "ref_bf16.kld",
+  "ctx": 512,
+  "chunks": 100,
+  "models": {
+    "RCOv3_11.2G": {
+      "max_kld": 8.351728,
+      "status": "ok",
+      "size_gib": 11.2,
+      "path": "Qwen3.8-27B-GDN-Super-RCOv3-DP-11.2GiB-3.57bpw.gguf"
+    },
+    "Orig_UD_IQ4_XS": {
+      "max_kld": 8.177476,
+      "status": "ok",
+      "size_gib": 13.37,
+      "path": "Qwen3.8-27B-UD-IQ4_XS.gguf"
+    }
+  }
+}

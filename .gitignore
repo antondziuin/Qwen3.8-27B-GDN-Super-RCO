@@ -1,0 +1,36 @@
+# Model weights, adapters, calibration tables, and checkpoints
+*.gguf
+*.pt
+*.pth
+*.safetensors
+*.bin
+*.imatrix
+*.kld
+*.ckpt
+
+# Python & test caches
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Secrets, local env, scratch dirs, external repos
+.env
+.env.*
+*.log
+tmp/
+work/
+models/
+llama.cpp/
+IFBench/
+.venv/
+venv/
+
+# OS metadata
+.DS_Store
+Thumbs.db

@@ -1,0 +1,30 @@
+# Core PyTorch / HuggingFace stack (RL, Abliteration, Quantization, Evaluation)
+torch>=2.6.0
+transformers>=5.5.0
+accelerate>=1.0.0
+peft>=0.15.0
+safetensors>=0.4.5
+datasets>=3.0.0
+huggingface-hub>=0.28.0
+numpy>=1.26.0
+requests>=2.31.0
+
+# Variant C Abliteration optimization & GGUF streaming/imatrix export
+optuna>=3.6.0
+gguf>=0.14.0
+
+# RL verifiers & IFBench evaluation
+sympy>=1.13.0
+syllapy>=0.7.2
+nltk>=3.8.1
+langdetect>=1.0.9
+immutabledict>=4.2.0
+emoji>=2.10.0
+absl-py>=2.1.0
+
+# Unit tests
+pytest>=8.0.0
+
+# Optional GPU acceleration for A100/H100/Blackwell training (install separately):
+# flash-linear-attention
+# cut-cross-entropy @ git+https://github.com/apple/ml-cross-entropy.git
