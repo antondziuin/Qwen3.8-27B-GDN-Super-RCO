@@ -54,51 +54,77 @@ def _make_env(ppl_bin: Path) -> dict:
 
 
 def _parse_kld_output(text: str) -> Dict[str, Any]:
-    """Parse llama-perplexity --kl-divergence summary metrics from stdout/stderr (handles both ± and +/-)."""
-    out: Dict[str, Any] = {}
-    pm = r"(?:±|\+/-)"
+    """Parse llama-perplexity `--kl-divergence` metrics robustly across all llama.cpp versions.
 
-    m_ppl = re.search(rf"(?:Final estimate:\s*PPL\s*=|Mean\s+PPL\(Q\)\s*:)\s*([0-9.]+)\s*{pm}\s*([0-9.]+)", text)
+    Handles `±`, `+/-`, `+-`, and UTF-8 mojibake `Â±`, arbitrary alignment whitespace before `:`,
+    both modern `Mean PPL(Q)` / `Same top p` and legacy `Final estimate: PPL =` / `Top-1` labels,
+    and automatically derives `delta_ppl_pct` from `ppl_ratio` when not printed verbatim.
+    """
+    out: Dict[str, Any] = {}
+    pm = r"(?:±|Â±|\+/-|\+-)"
+    num = r"([+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+    pos = r"((?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?)"
+
+    m_ppl = re.search(rf"(?:Final\s+estimate:\s*PPL\s*=|Mean\s+PPL\(Q\)\s*:)\s*{pos}\s*{pm}\s*{pos}", text, re.IGNORECASE)
     if m_ppl:
         out["ppl"] = float(m_ppl.group(1))
         out["ppl_stderr"] = float(m_ppl.group(2))
 
-    m_ratio = re.search(rf"Mean\s+PPL\(Q\)/PPL\(base\)\s*:\s*([0-9.]+)\s*{pm}\s*([0-9.]+)", text)
+    m_ppl_base = re.search(rf"Mean\s+PPL\(base\)\s*:\s*{pos}\s*{pm}\s*{pos}", text, re.IGNORECASE)
+    if m_ppl_base:
+        out["ppl_base"] = float(m_ppl_base.group(1))
+        out["ppl_base_stderr"] = float(m_ppl_base.group(2))
+
+    m_ln_ratio = re.search(rf"Mean\s+ln\(PPL\(Q\)/PPL\(base\)\)\s*:\s*{num}\s*{pm}\s*{pos}", text, re.IGNORECASE)
+    if m_ln_ratio:
+        out["ln_ppl_ratio"] = float(m_ln_ratio.group(1))
+        out["ln_ppl_ratio_stderr"] = float(m_ln_ratio.group(2))
+
+    m_ratio = re.search(rf"Mean\s+PPL\(Q\)/PPL\(base\)\s*:\s*{pos}\s*{pm}\s*{pos}", text, re.IGNORECASE)
     if m_ratio:
         out["ppl_ratio"] = float(m_ratio.group(1))
         out["ppl_ratio_stderr"] = float(m_ratio.group(2))
 
-    m_diff = re.search(rf"Mean\s+PPL\(Q\)-PPL\(base\)\s*:\s*([+-]?[0-9.]+)\s*{pm}\s*([0-9.]+)", text)
+    m_diff = re.search(rf"Mean\s+PPL\(Q\)-PPL\(base\)\s*:\s*{num}\s*{pm}\s*{pos}", text, re.IGNORECASE)
     if m_diff:
         out["ppl_diff"] = float(m_diff.group(1))
         out["ppl_diff_stderr"] = float(m_diff.group(2))
 
-    m_kld = re.search(rf"Mean\s+KLD:\s*([0-9.]+)\s*{pm}\s*([0-9.]+)", text)
+    m_kld = re.search(rf"Mean\s+KLD\s*:\s*{num}\s*{pm}\s*{pos}", text, re.IGNORECASE)
     if m_kld:
         out["mean_kld"] = float(m_kld.group(1))
         out["mean_kld_stderr"] = float(m_kld.group(2))
 
-    m_max = re.search(r"Maximum\s+KLD:\s*([0-9.]+)", text)
+    m_max = re.search(rf"Maximum\s+KLD\s*:\s*{num}", text, re.IGNORECASE)
     if m_max:
         out["max_kld"] = float(m_max.group(1))
 
-    m_p99 = re.search(r"(?:99(?:\.0)?%\s+(?:quantile|KLD)):\s*([0-9.]+)", text)
+    m_p99 = re.search(rf"99(?:\.0)?%\s+(?:quantile|KLD)\s*:\s*{num}", text, re.IGNORECASE)
     if m_p99:
         out["kld_p99"] = float(m_p99.group(1))
 
-    m_med = re.search(r"Median\s+KLD:\s*([0-9.]+)", text)
+    m_med = re.search(rf"Median\s+KLD\s*:\s*{num}", text, re.IGNORECASE)
     if m_med:
         out["kld_median"] = float(m_med.group(1))
 
-    # Top-1 / same-top-p agreement reported by llama-perplexity KLD mode (supports both "87.318 ± 0.208 %" and "87.318% +/- 0.208%")
-    m_top1 = re.search(rf"Same\s+top\s+p:\s*([0-9.]+)%?\s*{pm}\s*([0-9.]+)\s*%", text)
+    m_rms_dp = re.search(rf"RMS\s+(?:Δp|dp|delta\s*p)\s*:\s*{pos}\s*%?\s*{pm}\s*{pos}\s*%", text, re.IGNORECASE)
+    if m_rms_dp:
+        out["rms_delta_p_pct"] = float(m_rms_dp.group(1))
+        out["rms_delta_p_stderr"] = float(m_rms_dp.group(2))
+
+    # Top-1 / same-top-p agreement ("87.318 ± 0.208 %", "87.318% +/- 0.208%", or "Same top-1:")
+    m_top1 = re.search(rf"(?:Same\s+top[\s-]*(?:p|1)|Top-?1\s+agreement)\s*:\s*{pos}\s*%?\s*{pm}\s*{pos}\s*%", text, re.IGNORECASE)
     if m_top1:
         out["top1_agreement_pct"] = float(m_top1.group(1))
         out["top1_agreement_stderr"] = float(m_top1.group(2))
 
-    m_dppl = re.search(r"Delta\s+PPL:\s*([+-]?[0-9.]+)%", text)
+    m_dppl = re.search(rf"Delta\s+PPL\s*:\s*{num}\s*%", text, re.IGNORECASE)
     if m_dppl:
         out["delta_ppl_pct"] = float(m_dppl.group(1))
+    elif "ppl_ratio" in out:
+        out["delta_ppl_pct"] = round((out["ppl_ratio"] - 1.0) * 100.0, 4)
+    elif "ppl" in out and "ppl_base" in out and out["ppl_base"] > 0:
+        out["delta_ppl_pct"] = round(((out["ppl"] / out["ppl_base"]) - 1.0) * 100.0, 4)
 
     return out
 

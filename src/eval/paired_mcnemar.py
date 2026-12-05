@@ -1,8 +1,9 @@
 """
 Paired McNemar Significance & Conditional-Accuracy Analysis for Canonical Evaluations.
 
-Reads per-item JSONL records under `results/canonical_eval/per_item/` (7 models x 4 benchmarks:
-GPQA Diamond n=198, HumanEval+ n=164, IFBench-Think n=300, IFBench-NoThink n=300) and computes:
+Reads per-item JSONL records under `results/canonical_eval/per_item/` (8 models x 4 benchmarks:
+GPQA Diamond n=198, HumanEval+ n=164, IFBench-Think n=300, IFBench-NoThink n=300; 7,696 prompts)
+and computes:
   1. Complete canonical leaderboard with exact k/N counts and 95% Wilson intervals.
   2. Conditional GPQA accuracy on finished (non-truncated) reasoning chains, truncation rates,
      and average completion token counts — verifying that GDN-only SAPO RL + Super-Adapter
@@ -28,6 +29,7 @@ DEFAULT_MODELS: Tuple[str, ...] = (
     "Base_Super_11.2G",
     "RCOv3_11.2G",
     "RCOv4_11.2G",
+    "RCOv4_Abliterated_noIQ2",
     "Orig_UD_IQ4_XS",
     "Base_Super_Q8_0",
     "S3_GDN_SAPO_Q8_0",
@@ -41,6 +43,9 @@ KEY_PAIRS: Tuple[Tuple[str, str], ...] = (
     ("S3_GDN_SAPO_Q8_0", "RCOv4_11.2G"),
     ("Orig_UD_IQ4_XS", "RCOv4_11.2G"),
     ("RCOv3_11.2G", "RCOv4_11.2G"),
+    ("RCOv4_11.2G", "RCOv4_Abliterated_noIQ2"),
+    ("Base_11.2G", "RCOv4_Abliterated_noIQ2"),
+    ("Orig_UD_IQ4_XS", "RCOv4_Abliterated_noIQ2"),
 )
 
 
@@ -86,7 +91,7 @@ def analyze_directory(per_item_dir: Path, models: Sequence[str]) -> Dict[str, An
 
     print("=== 1. Canonical Leaderboard & GPQA Mechanistic Breakdown ===")
     header = (
-        f"{'Model':18s} | {'GPQA':>7s} | {'CondAcc':>7s} | {'Trunc':>6s} | {'AvgTok':>7s} | "
+        f"{'Model':24s} | {'GPQA':>7s} | {'CondAcc':>7s} | {'Trunc':>6s} | {'AvgTok':>7s} | "
         f"{'HE+':>6s} | {'IFB-Th(S/L)':>13s} | {'IFB-NT(S/L)':>13s}"
     )
     print(header)
@@ -114,7 +119,7 @@ def analyze_directory(per_item_dir: Path, models: Sequence[str]) -> Dict[str, An
         in_l = sum(_metric_value(r, "loose") for r in in_.values()) / max(1, len(in_)) * 100.0
 
         print(
-            f"{m:18s} | {gp_ok/max(1,gp_n)*100:6.2f}% | {gp_cond:6.2f}% | {gp_tr/max(1,gp_n)*100:5.1f}% | "
+            f"{m:24s} | {gp_ok/max(1,gp_n)*100:6.2f}% | {gp_cond:6.2f}% | {gp_tr/max(1,gp_n)*100:5.1f}% | "
             f"{gp_tok:7.0f} | {he_acc:5.2f}% | {it_s:5.2f}/{it_l:5.2f}% | {in_s:5.2f}/{in_l:5.2f}%"
         )
         summary_out["models"][m] = {
@@ -162,7 +167,7 @@ def analyze_directory(per_item_dir: Path, models: Sequence[str]) -> Dict[str, An
             sig = "*" if pval < 0.05 else ""
             parts.append(f"{label}: {delta:+.2f}pp (+{b_only}/-{a_only}, p={pval:.4f}{sig})")
         summary_out["pairs"][pair_key] = pair_res
-        print(f"  {pair_key:36s} -> " + " | ".join(parts))
+        print(f"  {pair_key:44s} -> " + " | ".join(parts))
 
     return summary_out
 

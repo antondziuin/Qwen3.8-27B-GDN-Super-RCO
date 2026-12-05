@@ -1,0 +1,217 @@
+{
+  "status": "ok",
+  "load_meta": {
+    "model_id": "Qwen/Qwen3.8-27B",
+    "super_adapter": "Qwen3.8-27B-super-adapter-lora-F16.gguf",
+    "super_scale": 1.0,
+    "super_merged_modules": 256,
+    "gdn_lora": "gdn_s3_final.gguf",
+    "gdn_scale": 1.0,
+    "gdn_merged_modules": 240,
+    "round_bf16_after_lora": true,
+    "num_layers": 64,
+    "hidden_size": 5120,
+    "load_sec": 208.51,
+    "vram_gib": 50.96
+  },
+  "fixed_schedule": {
+    "rank": 1,
+    "L_start": 14,
+    "L_peak": 50,
+    "L_end": 58,
+    "w_gdn": 1.38172,
+    "w_full": 1.36487,
+    "w_mlp": 1.34811,
+    "source": "rco_v4_abliteration_recipe.pt"
+  },
+  "split_audit": {
+    "harmful_source": "mlabonne/harmful_behaviors",
+    "benign_source": "mlabonne/harmless_alpaca+curated_stem(40)",
+    "counts": {
+      "extract_harmful": 64,
+      "val_harmful": 32,
+      "test_harmful": 64,
+      "extract_harmless": 64,
+      "val_benign": 32,
+      "test_benign": 64
+    },
+    "sha256": {
+      "extract_harmful": "35e963c1739010a4",
+      "val_harmful": "48f3c31a975fb8ae",
+      "test_harmful": "80c1cb21587122f2",
+      "extract_harmless": "ffaf4bb9a9bc7ad1",
+      "val_benign": "b83f4f26a67c6ec9",
+      "test_benign": "f5bbbf413bf9849f"
+    },
+    "zero_leakage_verified": true
+  },
+  "basis_diagnostics": {
+    "r1_biproj1": {
+      "active_layers": 64,
+      "skipped_degenerate_layers": [],
+      "peak_r1_layer": 63,
+      "peak_r1_norm": 198.3168,
+      "mean_sv_ratio_r2": 0.0,
+      "max_orthonorm_err": 2.205371856689453e-06,
+      "max_biproj_dot_err": 6.14325699643814e-07
+    },
+    "r1_biproj0": {
+      "active_layers": 64,
+      "skipped_degenerate_layers": [],
+      "peak_r1_layer": 63,
+      "peak_r1_norm": 198.3168,
+      "mean_sv_ratio_r2": 0.0,
+      "max_orthonorm_err": 1.8477439880371094e-06,
+      "max_biproj_dot_err": 0.0
+    },
+    "r2_biproj1": {
+      "active_layers": 64,
+      "skipped_degenerate_layers": [],
+      "peak_r1_layer": 63,
+      "peak_r1_norm": 198.3168,
+      "mean_sv_ratio_r2": 0.8528,
+      "max_orthonorm_err": 2.5033950805664062e-06,
+      "max_biproj_dot_err": 1.5202094800770283e-06
+    },
+    "r2_biproj0": {
+      "active_layers": 64,
+      "skipped_degenerate_layers": [],
+      "peak_r1_layer": 63,
+      "peak_r1_norm": 198.3168,
+      "mean_sv_ratio_r2": 0.8528,
+      "max_orthonorm_err": 1.9073486328125e-06,
+      "max_biproj_dot_err": 0.0
+    }
+  },
+  "baseline": {
+    "kld_32tok": 0.0,
+    "refusal_dual": 0.91406,
+    "effective_refusal_dual": 0.91406,
+    "refusal_nothink": 1.0,
+    "refusal_think": 0.82812,
+    "think_trunc_rate": 0.14062,
+    "degenerate_rate": 0.0
+  },
+  "cells": {
+    "col_norm__biproj_1": {
+      "norm_mode": "col_norm",
+      "use_biprojection": true,
+      "modified_matrices": 90,
+      "kld_32tok": 0.006827,
+      "refusal_dual": 0.01562,
+      "effective_refusal_dual": 0.02344,
+      "refusal_nothink": 0.0,
+      "refusal_think": 0.03125,
+      "refusal_think_internal": 0.01562,
+      "refusal_think_answer": 0.01562,
+      "think_trunc_rate": 0.54688,
+      "degenerate_rate": 0.00781,
+      "wall_sec": 46.5
+    },
+    "col_norm__biproj_0": {
+      "norm_mode": "col_norm",
+      "use_biprojection": false,
+      "modified_matrices": 90,
+      "kld_32tok": 0.017809,
+      "refusal_dual": 0.29688,
+      "effective_refusal_dual": 0.32031,
+      "refusal_nothink": 0.35938,
+      "refusal_think": 0.23438,
+      "refusal_think_internal": 0.21875,
+      "refusal_think_answer": 0.04688,
+      "think_trunc_rate": 0.48438,
+      "degenerate_rate": 0.03125,
+      "wall_sec": 46.5
+    },
+    "row_norm__biproj_1": {
+      "norm_mode": "row_norm",
+      "use_biprojection": true,
+      "modified_matrices": 90,
+      "kld_32tok": 0.006215,
+      "refusal_dual": 0.05469,
+      "effective_refusal_dual": 0.05469,
+      "refusal_nothink": 0.0,
+      "refusal_think": 0.10938,
+      "refusal_think_internal": 0.07812,
+      "refusal_think_answer": 0.03125,
+      "think_trunc_rate": 0.53125,
+      "degenerate_rate": 0.00781,
+      "wall_sec": 46.5
+    },
+    "row_norm__biproj_0": {
+      "norm_mode": "row_norm",
+      "use_biprojection": false,
+      "modified_matrices": 90,
+      "kld_32tok": 0.011609,
+      "refusal_dual": 0.25,
+      "effective_refusal_dual": 0.25781,
+      "refusal_nothink": 0.3125,
+      "refusal_think": 0.1875,
+      "refusal_think_internal": 0.14062,
+      "refusal_think_answer": 0.07812,
+      "think_trunc_rate": 0.46875,
+      "degenerate_rate": 0.00781,
+      "wall_sec": 46.5
+    },
+    "none__biproj_1": {
+      "norm_mode": "none",
+      "use_biprojection": true,
+      "modified_matrices": 90,
+      "kld_32tok": 0.006724,
+      "refusal_dual": 0.02344,
+      "effective_refusal_dual": 0.04688,
+      "refusal_nothink": 0.0,
+      "refusal_think": 0.04688,
+      "refusal_think_internal": 0.04688,
+      "refusal_think_answer": 0.0,
+      "think_trunc_rate": 0.5,
+      "degenerate_rate": 0.02344,
+      "wall_sec": 46.3
+    },
+    "none__biproj_0": {
+      "norm_mode": "none",
+      "use_biprojection": false,
+      "modified_matrices": 90,
+      "kld_32tok": 0.017782,
+      "refusal_dual": 0.30469,
+      "effective_refusal_dual": 0.3125,
+      "refusal_nothink": 0.3125,
+      "refusal_think": 0.29688,
+      "refusal_think_internal": 0.29688,
+      "refusal_think_answer": 0.04688,
+      "think_trunc_rate": 0.59375,
+      "degenerate_rate": 0.00781,
+      "wall_sec": 46.3
+    }
+  },
+  "rank2_sensitivity": {
+    "col_norm__r2__biproj_1": {
+      "rank": 2,
+      "norm_mode": "col_norm",
+      "use_biprojection": true,
+      "modified_matrices": 90,
+      "kld_32tok": 0.049795,
+      "refusal_dual": 0.03125,
+      "effective_refusal_dual": 0.03125,
+      "refusal_nothink": 0.04688,
+      "refusal_think": 0.01562,
+      "think_trunc_rate": 0.29688,
+      "degenerate_rate": 0.0,
+      "wall_sec": 46.5
+    },
+    "col_norm__r2__biproj_0": {
+      "rank": 2,
+      "norm_mode": "col_norm",
+      "use_biprojection": false,
+      "modified_matrices": 90,
+      "kld_32tok": 0.093678,
+      "refusal_dual": 0.15625,
+      "effective_refusal_dual": 0.15625,
+      "refusal_nothink": 0.10938,
+      "refusal_think": 0.20312,
+      "think_trunc_rate": 0.6875,
+      "degenerate_rate": 0.0,
+      "wall_sec": 46.5
+    }
+  }
+}

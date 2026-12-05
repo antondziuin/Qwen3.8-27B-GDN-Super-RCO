@@ -67,13 +67,6 @@ try:
 except Exception:
     _cce_linear_cross_entropy = None
 
-try:
-    from transformer_layer_lab.surgical_upgrade.qwen35_surgery import (
-        fast_triton_chunk_gated_delta_rule as _triton_gdn_chunk_rule,
-    )
-except Exception:
-    _triton_gdn_chunk_rule = None
-
 
 DEFAULT_BASE_MODEL = "Qwen/Qwen3.8-27B"
 DEFAULT_SUPER_ADAPTER = "harness-hub/Qwen3.8-27B-super-adapter"
@@ -118,55 +111,6 @@ def _count_linear_attn_layers(model: torch.nn.Module) -> int:
     )
 
 
-def _make_triton_gdn_compat(fallback_fn):
-    """cu_seqlens-safe, empty-seq-safe, GQA (H_k != H_v)-safe wrapper around Triton WY-Inv64."""
-    def _compat_chunk_gdn(
-        query,
-        key,
-        value,
-        g,
-        beta,
-        chunk_size=64,
-        initial_state=None,
-        output_final_state=False,
-        use_qk_l2norm_in_kernel=False,
-        cu_seqlens=None,
-        **kwargs,
-    ):
-        if cu_seqlens is not None or query.shape[1] == 0:
-            return fallback_fn(
-                query,
-                key,
-                value,
-                g,
-                beta,
-                chunk_size=chunk_size,
-                initial_state=initial_state,
-                output_final_state=output_final_state,
-                use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
-                cu_seqlens=cu_seqlens,
-                **kwargs,
-            )
-        # transformers 5.26+ passes unrepeated GQA heads (H_k=16, H_v=48 on 27B) into chunk_gated_delta_rule
-        if query.shape[2] != value.shape[2]:
-            rep = value.shape[2] // query.shape[2]
-            query = query.repeat_interleave(rep, dim=2)
-            key = key.repeat_interleave(rep, dim=2)
-        return _triton_gdn_chunk_rule(
-            query,
-            key,
-            value,
-            g,
-            beta,
-            chunk_size=chunk_size,
-            initial_state=initial_state,
-            output_final_state=output_final_state,
-            use_qk_l2norm_in_kernel=use_qk_l2norm_in_kernel,
-        )
-
-    return _compat_chunk_gdn
-
-
 def _has_fla_chunk_gdn() -> bool:
     try:
         from fla.ops.gated_delta_rule import chunk_gated_delta_rule as _fla_gdn  # noqa: F401
@@ -187,7 +131,7 @@ def _module_uses_solve_triangular(mod) -> bool:
 
 
 def attach_triton_wy_gdn(model: torch.nn.Module) -> int:
-    """Attach optimal GDN kernel across transformers 5.5.x (per-layer Triton WY-Inv64) & 5.26+ (FLA fused Triton / solve_triangular)."""
+    """Verify optimal GDN kernel across transformers 5.5+ (native FLA fused Triton or HF batched solve_triangular)."""
     lm, _ = _get_text_backbone_and_head(model)
     layers = getattr(lm, "layers", None)
     if layers is None:
@@ -201,52 +145,24 @@ def attach_triton_wy_gdn(model: torch.nn.Module) -> int:
     has_fla = _has_fla_chunk_gdn()
     first_lin = gdn_layers[0].linear_attn
 
-    # transformers 5.26+: GatedDeltaNet calls module-global `torch_chunk_gated_delta_rule` (no per-layer attr)
-    if not hasattr(first_lin, "chunk_gated_delta_rule"):
-        if has_fla:
-            print(
-                f"  [GDN-Accel] Verified {n_gdn}/{n_gdn} GatedDeltaNet layers using native FLA fused Triton kernel (transformers 5.26+).",
-                flush=True,
-            )
-            return n_gdn
-        mod = sys.modules.get(type(first_lin).__module__)
-        if mod is not None and _module_uses_solve_triangular(mod):
-            print(
-                f"  [GDN-Accel] Verified {n_gdn}/{n_gdn} GatedDeltaNet layers using HF batched solve_triangular "
-                f"(install flash-linear-attention for ~18x faster fused Triton).",
-                flush=True,
-            )
-            return n_gdn
-        if _triton_gdn_chunk_rule is not None and mod is not None and hasattr(mod, "torch_chunk_gated_delta_rule"):
-            orig_fn = getattr(mod, "_orig_torch_chunk_gated_delta_rule", mod.torch_chunk_gated_delta_rule)
-            mod._orig_torch_chunk_gated_delta_rule = orig_fn
-            mod.torch_chunk_gated_delta_rule = _make_triton_gdn_compat(orig_fn)
-            print(
-                f"  [GDN-Accel] Patched module torch_chunk_gated_delta_rule for {n_gdn}/{n_gdn} GatedDeltaNet layers (Triton WY-Inv64).",
-                flush=True,
-            )
-            return n_gdn
-        print(f"  [GDN-Accel] Using HF default GDN kernel across {n_gdn} layers.", flush=True)
+    if has_fla:
+        print(
+            f"  [GDN-Accel] Verified {n_gdn}/{n_gdn} GatedDeltaNet layers using native FLA fused Triton kernel.",
+            flush=True,
+        )
         return n_gdn
 
-    # Legacy transformers 5.5.x: per-layer `lin_attn.chunk_gated_delta_rule`
-    if _triton_gdn_chunk_rule is None and not has_fla:
-        print("  [GDN-Accel] Triton WY-Inv64 unavailable; using HF default chunk_gated_delta_rule.", flush=True)
-        return 0
-    n_patched = 0
-    for layer in gdn_layers:
-        lin_attn = layer.linear_attn
-        cur_fn = lin_attn.chunk_gated_delta_rule
-        if has_fla and getattr(cur_fn, "__module__", "").startswith("fla"):
-            n_patched += 1
-            continue
-        if _triton_gdn_chunk_rule is not None:
-            orig_fn = getattr(lin_attn, "_orig_chunk_gated_delta_rule", cur_fn)
-            lin_attn._orig_chunk_gated_delta_rule = orig_fn
-            lin_attn.chunk_gated_delta_rule = _make_triton_gdn_compat(orig_fn)
-            n_patched += 1
-    print(f"  [GDN-Accel] Patched {n_patched}/{n_gdn} GatedDeltaNet layers with Triton WY-Inv64 (cu_seqlens+GQA-safe).", flush=True)
-    return n_patched
+    mod = sys.modules.get(type(first_lin).__module__)
+    if mod is not None and _module_uses_solve_triangular(mod):
+        print(
+            f"  [GDN-Accel] Verified {n_gdn}/{n_gdn} GatedDeltaNet layers using HF batched solve_triangular "
+            f"(install flash-linear-attention for fused Triton speedup).",
+            flush=True,
+        )
+        return n_gdn
+
+    print(f"  [GDN-Accel] Using HF default PyTorch GDN kernel across {n_gdn} layers.", flush=True)
+    return n_gdn
 
 
 def _per_token_logprobs(
@@ -807,19 +723,21 @@ def _finalize_group_with_dre_and_drgrpo(
                     )
                     dre_injected += 1
 
-    if not samples:
+    base_samples = [s for s in samples if not s.is_dre]
+    dre_samples = [s for s in samples if s.is_dre]
+    if not base_samples:
         return [], {"kept": False, "dre_injected": 0, "pass_rate": 0.0, "trunc_rate": 0.0, "avg_len": 0.0}
 
-    rewards = np.array([s.shaped_reward for s in samples], dtype=np.float64)
-    r_std = float(rewards.std())
-    r_mean = float(rewards.mean())
-    base_samples = [s for s in samples if not s.is_dre]
+    # Compute Dr. GRPO group baseline strictly over REAL on-policy rollouts ONLY (unbiased by DRE edits!)
+    base_rewards = np.array([s.shaped_reward for s in base_samples], dtype=np.float64)
+    r_std = float(base_rewards.std())
+    r_mean = float(base_rewards.mean())
     stats = {
         "kept": r_std >= 1e-6,
         "dre_injected": dre_injected,
-        "pass_rate": float(np.mean([1.0 if s.passed else 0.0 for s in base_samples])) if base_samples else 0.0,
-        "trunc_rate": float(np.mean([1.0 if s.truncated else 0.0 for s in base_samples])) if base_samples else 0.0,
-        "avg_len": float(np.mean([len(s.comp_ids) for s in base_samples])) if base_samples else 0.0,
+        "pass_rate": float(np.mean([1.0 if s.passed else 0.0 for s in base_samples])),
+        "trunc_rate": float(np.mean([1.0 if s.truncated else 0.0 for s in base_samples])),
+        "avg_len": float(np.mean([len(s.comp_ids) for s in base_samples])),
         "mean_reward": r_mean,
     }
 
@@ -827,20 +745,26 @@ def _finalize_group_with_dre_and_drgrpo(
         if not allow_zero_var_fallback:
             return [], stats
         # Smoke-test fallback only: induce mild length-preference contrast so 2B smoke test always exercises backward
-        lengths = np.array([len(s.comp_ids) for s in samples], dtype=np.float64)
+        lengths = np.array([len(s.comp_ids) for s in base_samples], dtype=np.float64)
         l_mean = float(lengths.mean())
-        for s in samples:
+        for s in base_samples:
             s.advantage = float(np.clip((l_mean - len(s.comp_ids)) / max(10.0, l_mean), -0.5, 0.5))
-        if all(abs(s.advantage) < 1e-6 for s in samples) and len(samples) >= 2:
-            samples[0].advantage = 0.25
-            samples[-1].advantage = -0.25
+        if all(abs(s.advantage) < 1e-6 for s in base_samples) and len(base_samples) >= 2:
+            base_samples[0].advantage = 0.25
+            base_samples[-1].advantage = -0.25
+        for s in dre_samples:
+            s.advantage = 0.0
         stats["kept"] = True
-        return samples, stats
+        return base_samples + dre_samples, stats
 
-    # Dr. GRPO unbiased advantage: A_i = R_i - mean(R_G) (NO 1/std_G, NO 1/|o_i|!)
-    for s in samples:
+    # Dr. GRPO unbiased advantage on real on-policy rollouts ONLY (NO 1/std_G, NO 1/|o_i|!).
+    # Verified concise DRE edits receive advantage=0.0 and are optimized via a separate bounded
+    # auxiliary RFT/NLL term (`--dre-nll-weight`) in Phase B rather than entering the GRPO baseline.
+    for s in base_samples:
         s.advantage = float(s.shaped_reward - r_mean)
-    return samples, stats
+    for s in dre_samples:
+        s.advantage = 0.0
+    return base_samples + dre_samples, stats
 
 
 def collect_rollouts_llama_server(
@@ -1308,87 +1232,158 @@ def phase_b_update_cycle(
             "max_abs_q8_bf16_diff": round(float(np.max(q8_abs_maxs)), 5) if q8_abs_maxs else 0.0,
         }
 
-    # --- Pass-2: Policy Update (SAPO or CISPO + Dr. GRPO + TIS/MIS + Self-OPD + Schulman k3 KL) ---
+    # --- Pass-2: True Mini-Batch Policy Update (SAPO or CISPO + Dr. GRPO + TIS/MIS + Self-OPD + Aux DRE NLL + k3 KL) ---
     for pg in opt.param_groups:
         pg["lr"] = lr
+
+    onpolicy_samples = [s for s in valid_samples if not s.is_dre]
+    dre_samples = [s for s in valid_samples if s.is_dre]
+    if not onpolicy_samples and not (dre_samples and float(args.dre_nll_weight) > 0.0):
+        return {
+            "phase_b_sec": round(time.perf_counter() - t0, 2),
+            "valid_rollouts": 0,
+            "mis_seq_dropped": mis_seq_dropped,
+            "skipped_update": True,
+            "mean_abs_q8_bf16_diff": round(float(np.mean(q8_abs_means)), 5) if q8_abs_means else 0.0,
+            "max_abs_q8_bf16_diff": round(float(np.max(q8_abs_maxs)), 5) if q8_abs_maxs else 0.0,
+        }
+
+    eff_mb = (16 if int(args.ppo_epochs) > 1 else 0) if int(args.mini_batch_size) < 0 else int(args.mini_batch_size)
+    if int(args.ppo_epochs) == 1 and eff_mb == 0:
+        print(
+            "  [Phase B] Single full-batch epoch (ppo_epochs=1, mini_batch_size=0): BF16 on-policy ratio "
+            "r_t(theta)==1.0 identically (REINFORCE + Q8->BF16 TIS/MIS limit). Set --ppo-epochs >= 2 or "
+            "--mini-batch-size > 0 to engage multi-step asymmetric SAPO trust-region gating.",
+            flush=True,
+        )
 
     model.train()
     pg_losses: List[float] = []
     kl_losses: List[float] = []
+    dre_losses: List[float] = []
     total_losses: List[float] = []
     opd_abs_vals: List[float] = []
+    policy_log_ratios: List[float] = []
     grad_norms: List[float] = []
+    sapo_update_steps = 0
+    dre_w = float(args.dre_nll_weight)
 
-    for _ep in range(args.ppo_epochs):
-        opt.zero_grad(set_to_none=True)
-        # Exact Dr. GRPO token-level denominator across all masked tokens in the cycle (zero 1/|o_i| length bias!)
-        total_masked_tokens = max(1.0, sum(float(s.mis_mask.sum().item()) for s in valid_samples if s.mis_mask is not None))
-        acc_pg = 0.0
-        acc_kl = 0.0
-        acc_tot = 0.0
+    mb_rng = random.Random(int(args.seed) + cycle_idx * 1009)
+    for _ep in range(int(args.ppo_epochs)):
+        ep_onpolicy = list(onpolicy_samples)
+        if eff_mb > 0 and len(ep_onpolicy) > eff_mb:
+            mb_rng.shuffle(ep_onpolicy)
+            mb_chunks = [ep_onpolicy[i : i + eff_mb] for i in range(0, len(ep_onpolicy), eff_mb)]
+        else:
+            mb_chunks = [ep_onpolicy] if ep_onpolicy else [[]]
 
-        for s in valid_samples:
-            p_len = len(s.prompt_ids)
-            full_t = torch.tensor([s.prompt_ids + s.comp_ids], dtype=torch.long, device=device)
-            lp_old = s.log_p_old.to(device)
-            lp_ref = s.log_p_ref.to(device)
-            w_tis = s.w_tis.to(device)
-            m_mask = s.mis_mask.to(device)
+        # Partition auxiliary DRE edits cleanly across mini-batches (decoupled from GRPO advantages!)
+        dre_chunks: List[List[RolloutSample]] = [[] for _ in range(len(mb_chunks))]
+        if dre_w > 0.0 and dre_samples:
+            for d_idx, ds in enumerate(dre_samples):
+                dre_chunks[d_idx % len(mb_chunks)].append(ds)
 
-            with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                lp_cur = _per_token_logprobs(model, full_t, p_len, use_cce=use_cce)[0].float()
+        for mb_onpolicy, mb_dre in zip(mb_chunks, dre_chunks):
+            if not mb_onpolicy and not mb_dre:
+                continue
+            opt.zero_grad(set_to_none=True)
+            # Exact Dr. GRPO token-level denominator across all masked on-policy tokens in the mini-batch
+            total_masked_tokens = max(
+                1.0, sum(float(s.mis_mask.sum().item()) for s in mb_onpolicy if s.mis_mask is not None)
+            )
+            total_dre_tokens = max(1.0, sum(float(len(s.comp_ids)) for s in mb_dre))
+            acc_pg = 0.0
+            acc_kl = 0.0
+            acc_dre = 0.0
+            acc_tot = 0.0
 
-            # Effective token advantage: Dr. GRPO A_i + optional Self-OPD reverse-KL signal on IF prompts
-            adv_t = torch.full_like(lp_cur, float(s.advantage))
-            if args.opd_weight > 0.0 and s.domain.lower() in opd_domains:
-                opd_adv = (lp_ref - lp_cur).detach().clamp(-args.opd_clip, args.opd_clip)
-                adv_t = adv_t + float(args.opd_weight) * opd_adv
-                opd_abs_vals.append(float(opd_adv.abs().mean().item()))
+            for s in mb_onpolicy:
+                p_len = len(s.prompt_ids)
+                full_t = torch.tensor([s.prompt_ids + s.comp_ids], dtype=torch.long, device=device)
+                lp_old = s.log_p_old.to(device)
+                lp_ref = s.log_p_ref.to(device)
+                w_tis = s.w_tis.to(device)
+                m_mask = s.mis_mask.to(device)
 
-            log_ratio = (lp_cur - lp_old).clamp(-10.0, 10.0)
-            ratio = torch.exp(log_ratio)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                    lp_cur = _per_token_logprobs(model, full_t, p_len, use_cce=use_cce)[0].float()
 
-            if args.algo == "sapo":
-                # SAPO (Qwen Team, arXiv:2511.20347): smooth asymmetric sigmoid trust-region gate
-                tau = torch.where(
-                    adv_t > 0.0,
-                    torch.full_like(adv_t, float(args.tau_pos)),
-                    torch.full_like(adv_t, float(args.tau_neg)),
-                )
-                gate = torch.sigmoid(tau * (ratio - 1.0)) * (4.0 / tau)
-                pg_tok = -(m_mask * w_tis * gate * adv_t)
-            else:
-                # CISPO (MiniMax-M1, arXiv:2506.13585): clipped IS weight * log pi_theta * A_t
-                r_hat = ratio.detach().clamp(float(args.cispo_low), float(args.cispo_high))
-                pg_tok = -(m_mask * w_tis * r_hat * lp_cur * adv_t)
+                # Effective token advantage: Dr. GRPO A_i + optional Self-OPD reverse-KL signal on IF prompts
+                adv_t = torch.full_like(lp_cur, float(s.advantage))
+                if args.opd_weight > 0.0 and s.domain.lower() in opd_domains:
+                    opd_adv = (lp_ref - lp_cur).detach().clamp(-args.opd_clip, args.opd_clip)
+                    adv_t = adv_t + float(args.opd_weight) * opd_adv
+                    opd_abs_vals.append(float(opd_adv.abs().mean().item()))
 
-            # Schulman k3 unbiased non-negative reverse-KL anchor: exp(d) - d - 1 >= 0
-            delta_ref = (lp_ref - lp_cur).clamp(-10.0, 10.0)
-            kl_tok = m_mask * (torch.exp(delta_ref) - delta_ref - 1.0)
+                log_ratio = (lp_cur - lp_old).clamp(-10.0, 10.0)
+                policy_log_ratios.append(float(log_ratio.detach().abs().mean().item()))
+                ratio = torch.exp(log_ratio)
 
-            pg_loss_i = pg_tok.sum() / total_masked_tokens
-            kl_loss_i = kl_tok.sum() / total_masked_tokens
-            loss_i = pg_loss_i + float(args.beta_kl) * kl_loss_i
+                if args.algo == "sapo":
+                    # SAPO (Qwen Team, arXiv:2511.20347): smooth asymmetric sigmoid trust-region gate
+                    tau = torch.where(
+                        adv_t > 0.0,
+                        torch.full_like(adv_t, float(args.tau_pos)),
+                        torch.full_like(adv_t, float(args.tau_neg)),
+                    )
+                    gate = torch.sigmoid(tau * (ratio - 1.0)) * (4.0 / tau)
+                    pg_tok = -(m_mask * w_tis * gate * adv_t)
+                else:
+                    # CISPO (MiniMax-M1, arXiv:2506.13585): clipped IS weight * log pi_theta * A_t
+                    r_hat = ratio.detach().clamp(float(args.cispo_low), float(args.cispo_high))
+                    pg_tok = -(m_mask * w_tis * r_hat * lp_cur * adv_t)
 
-            if not torch.isfinite(loss_i):
-                raise FloatingPointError(f"Non-finite loss in cycle {cycle_idx} sample {s.prompt_id}: pg={pg_loss_i}, kl={kl_loss_i}")
+                # Schulman k3 unbiased non-negative reverse-KL anchor: exp(d) - d - 1 >= 0
+                delta_ref = (lp_ref - lp_cur).clamp(-10.0, 10.0)
+                kl_tok = m_mask * (torch.exp(delta_ref) - delta_ref - 1.0)
 
-            loss_i.backward()
-            acc_pg += float(pg_loss_i.detach().item())
-            acc_kl += float(kl_loss_i.detach().item())
-            acc_tot += float(loss_i.detach().item())
+                pg_loss_i = pg_tok.sum() / total_masked_tokens
+                kl_loss_i = kl_tok.sum() / total_masked_tokens
+                loss_i = pg_loss_i + float(args.beta_kl) * kl_loss_i
 
-            del full_t, lp_old, lp_ref, w_tis, m_mask, lp_cur, adv_t, log_ratio, ratio, pg_tok, kl_tok, loss_i
+                if not torch.isfinite(loss_i):
+                    raise FloatingPointError(
+                        f"Non-finite loss in cycle {cycle_idx} sample {s.prompt_id}: pg={pg_loss_i}, kl={kl_loss_i}"
+                    )
 
-        gnorm = float(torch.nn.utils.clip_grad_norm_(trainable_params, float(args.grad_clip)).item())
-        if not math.isfinite(gnorm):
-            raise FloatingPointError(f"Non-finite grad_norm={gnorm} at cycle {cycle_idx}")
-        opt.step()
+                loss_i.backward()
+                acc_pg += float(pg_loss_i.detach().item())
+                acc_kl += float(kl_loss_i.detach().item())
+                acc_tot += float(loss_i.detach().item())
 
-        pg_losses.append(acc_pg)
-        kl_losses.append(acc_kl)
-        total_losses.append(acc_tot)
-        grad_norms.append(gnorm)
+                del full_t, lp_old, lp_ref, w_tis, m_mask, lp_cur, adv_t, log_ratio, ratio, pg_tok, kl_tok, loss_i
+
+            # Separate bounded auxiliary RFT/NLL term for verified concise DRE edits (zero GRPO baseline bias!)
+            for s in mb_dre:
+                p_len = len(s.prompt_ids)
+                full_t = torch.tensor([s.prompt_ids + s.comp_ids], dtype=torch.long, device=device)
+                lp_ref = s.log_p_ref.to(device)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16):
+                    lp_cur = _per_token_logprobs(model, full_t, p_len, use_cce=use_cce)[0].float()
+                nll_tok = (-lp_cur).clamp(max=20.0)
+                delta_ref = (lp_ref - lp_cur).clamp(-10.0, 10.0)
+                kl_tok = torch.exp(delta_ref) - delta_ref - 1.0
+                dre_loss_i = dre_w * (nll_tok.sum() / total_dre_tokens)
+                dre_kl_i = dre_w * float(args.beta_kl) * (kl_tok.sum() / total_dre_tokens)
+                aux_loss_i = dre_loss_i + dre_kl_i
+                if not torch.isfinite(aux_loss_i):
+                    raise FloatingPointError(f"Non-finite DRE aux loss in cycle {cycle_idx} sample {s.prompt_id}")
+                aux_loss_i.backward()
+                acc_dre += float(dre_loss_i.detach().item())
+                acc_tot += float(aux_loss_i.detach().item())
+                del full_t, lp_ref, lp_cur, nll_tok, delta_ref, kl_tok, dre_loss_i, dre_kl_i, aux_loss_i
+
+            gnorm = float(torch.nn.utils.clip_grad_norm_(trainable_params, float(args.grad_clip)).item())
+            if not math.isfinite(gnorm):
+                raise FloatingPointError(f"Non-finite grad_norm={gnorm} at cycle {cycle_idx}")
+            opt.step()
+            sapo_update_steps += 1
+
+            pg_losses.append(acc_pg)
+            kl_losses.append(acc_kl)
+            dre_losses.append(acc_dre)
+            total_losses.append(acc_tot)
+            grad_norms.append(gnorm)
 
     # Free per-sample CPU tensors after update
     for s in valid_samples:
@@ -1400,13 +1395,18 @@ def phase_b_update_cycle(
     peak_vram_gb = torch.cuda.max_memory_allocated() / (1024 ** 3) if torch.cuda.is_available() else 0.0
     return {
         "phase_b_sec": round(time.perf_counter() - t0, 2),
-        "valid_rollouts": len(valid_samples),
+        "valid_rollouts": len(onpolicy_samples),
+        "dre_aux_samples": len(dre_samples),
+        "sapo_update_steps": sapo_update_steps,
+        "eff_mini_batch_size": eff_mb,
+        "mean_abs_policy_log_ratio": round(float(np.mean(policy_log_ratios)), 6) if policy_log_ratios else 0.0,
         "mis_seq_dropped": mis_seq_dropped,
         "mis_token_keep_pct": round(float(np.mean(mis_keep_fracs)) * 100.0, 2) if mis_keep_fracs else 100.0,
         "mean_abs_q8_bf16_diff": round(float(np.mean(q8_abs_means)), 5) if q8_abs_means else 0.0,
         "max_abs_q8_bf16_diff": round(float(np.max(q8_abs_maxs)), 5) if q8_abs_maxs else 0.0,
         "pg_loss": round(float(np.mean(pg_losses)), 6),
         "kl_k3": round(float(np.mean(kl_losses)), 6),
+        "dre_nll_loss": round(float(np.mean(dre_losses)), 6) if dre_losses else 0.0,
         "total_loss": round(float(np.mean(total_losses)), 6),
         "opd_mean_abs_adv": round(float(np.mean(opd_abs_vals)), 5) if opd_abs_vals else 0.0,
         "grad_norm": round(float(np.mean(grad_norms)), 4),
@@ -1854,6 +1854,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     ap.add_argument("--weight-decay", type=float, default=0.01)
     ap.add_argument("--grad-clip", type=float, default=1.0)
     ap.add_argument("--ppo-epochs", type=int, default=1)
+    ap.add_argument(
+        "--mini-batch-size",
+        type=int,
+        default=-1,
+        help="Rollouts per optimizer step (-1=auto: 16 when --ppo-epochs > 1 else 0; 0=single full-batch)",
+    )
+    ap.add_argument(
+        "--dre-nll-weight",
+        type=float,
+        default=0.05,
+        help="Weight on separate bounded auxiliary RFT/NLL loss for verified concise DRE edits (0 disables aux DRE)",
+    )
 
     ap.add_argument("--algo", type=str, choices=["sapo", "cispo"], default="sapo")
     ap.add_argument("--tau-pos", type=float, default=1.0)

@@ -71,9 +71,27 @@ def _safe_slug(name: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", name).strip("_") or "model"
 
 
+def _reconstruct_message_content(msg: Dict[str, Any]) -> str:
+    """Return raw assistant text, reconstructing `<think>...</think>` if server split out `reasoning_content`."""
+    raw_content = str(msg.get("content") or "")
+    reasoning = str(msg.get("reasoning_content") or msg.get("reasoning") or "")
+    if reasoning and "<think>" not in raw_content and "</think>" not in raw_content:
+        if raw_content.strip():
+            return f"<think>\n{reasoning}\n</think>\n{raw_content}"
+        # Truncated mid-think (no final content emitted) -> unclosed `<think>` so `_strip_thinking` returns ""
+        return f"<think>\n{reasoning}"
+    return raw_content
+
+
 def _strip_thinking(content: str) -> str:
-    """Remove <think>...</think> blocks cleanly; if truncated mid-think (unclosed <think>), return ''."""
+    """Remove <think>...</think> blocks cleanly (including pre-filled prompt <think> where only </think> appears).
+
+    If truncated mid-think (unclosed <think>), returns only text preceding <think> (typically '').
+    """
     cleaned = re.sub(r"<think>.*?</think>", "", content, flags=re.DOTALL)
+    if "</think>" in cleaned:
+        # Prompt pre-filled opening `<think>` (e.g., Qwen4 chat_template under `--reasoning-format none`)
+        cleaned = cleaned.rsplit("</think>", 1)[1]
     if "<think>" in cleaned:
         # Unclosed think block (hit max_tokens before finishing thought); keep only text BEFORE <think>
         cleaned = cleaned.split("<think>", 1)[0]
@@ -206,6 +224,7 @@ class LlamaServerHandle:
         cache_type_k: str = "q8_0",
         cache_type_v: str = "q8_0",
         backend_sampling: bool = False,
+        reasoning_format: str = "none",
         lora_path: Optional[Path] = None,
         extra_args: Optional[List[str]] = None,
     ) -> None:
@@ -234,6 +253,10 @@ class LlamaServerHandle:
             self.cmd.append("-bs")
         if lora_path is not None:
             self.cmd.extend(["--lora", str(lora_path)])
+        has_reasoning_fmt = bool(extra_args and any(a == "--reasoning-format" or a.startswith("--reasoning-format=") for a in extra_args))
+        if not has_reasoning_fmt and reasoning_format:
+            # Keep raw `<think>...</think>` inline inside `message.content` (or override e.g. `deepseek`)
+            self.cmd.extend(["--reasoning-format", reasoning_format])
         if extra_args:
             self.cmd.extend(extra_args)
         self._proc: Optional[subprocess.Popen] = None
@@ -332,7 +355,7 @@ def _chat_request(
             d = r.json()
             ch = d["choices"][0]
             msg = ch["message"]
-            raw_content = msg.get("content") or ""
+            raw_content = _reconstruct_message_content(msg)
             cleaned = _strip_thinking(raw_content)
             fin = str(ch.get("finish_reason") or "")
             ntok = int(d.get("usage", {}).get("completion_tokens", 0))
@@ -756,6 +779,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
     ap.add_argument("--cache-type-k", type=str, default="q8_0")
     ap.add_argument("--cache-type-v", type=str, default="q8_0")
     ap.add_argument("--backend-sampling", action="store_true", help="Pass -bs (--backend-sampling) to run top_k/top_p/temp sampling on GPU.")
+    ap.add_argument("--reasoning-format", type=str, default="none", help="Pass --reasoning-format FORMAT to llama-server (default: none; e.g. deepseek for pre-filled <think> templates).")
     ap.add_argument("--extra-server-args", nargs="*", default=[])
     ap.add_argument("--ifbench-repo", type=Path, default=DEFAULT_IFBENCH_REPO)
     ap.add_argument("--gpqa-max-tokens", type=int, default=16384)
@@ -877,6 +901,7 @@ def main(argv: Optional[Sequence[str]] = None) -> None:
                 cache_type_k=args.cache_type_k,
                 cache_type_v=args.cache_type_v,
                 backend_sampling=args.backend_sampling,
+                reasoning_format=args.reasoning_format,
                 lora_path=lpath,
                 extra_args=args.extra_server_args,
             ) as srv:

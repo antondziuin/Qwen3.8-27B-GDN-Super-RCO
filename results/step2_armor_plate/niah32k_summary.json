@@ -1,0 +1,90 @@
+{
+  "lengths": [
+    4096,
+    8192,
+    16384,
+    32768
+  ],
+  "depths": [
+    0.1,
+    0.3,
+    0.5,
+    0.7,
+    0.9
+  ],
+  "n_cases": 20,
+  "needles_per_case": 3,
+  "total_needles": 60,
+  "models": {
+    "RCOv4_11.2G": {
+      "status": "ok",
+      "path": "Qwen3.8-27B-RCOv4-DP-11.2GiB.gguf",
+      "size_gib": 11.2,
+      "matched": 60,
+      "total": 60,
+      "overall_recall_pct": 100.0,
+      "by_length": {
+        "4096": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 3801.2
+        },
+        "8192": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 7225.8
+        },
+        "16384": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 14331.6
+        },
+        "32768": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 28856.6
+        }
+      },
+      "wall_sec": 74.6
+    },
+    "RCOv4_Abliterated_noIQ2": {
+      "status": "ok",
+      "path": "Qwen3.8-27B-RCOv4-Abliterated-DP-11.2GiB-noIQ2.gguf",
+      "size_gib": 11.2,
+      "matched": 60,
+      "total": 60,
+      "overall_recall_pct": 100.0,
+      "by_length": {
+        "4096": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 3801.2
+        },
+        "8192": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 7225.8
+        },
+        "16384": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 14331.6
+        },
+        "32768": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 28856.6
+        }
+      },
+      "wall_sec": 74.6
+    }
+  }
+}

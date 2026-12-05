@@ -45,7 +45,12 @@ SRV_DIR, QUANT_EXE = _default_quant_exe()
 BASE_DIR = Path(os.environ.get("RCO_MODELS_DIR", "./models"))
 SUPER_LORA = BASE_DIR / "Qwen3.8-27B-super-adapter-lora-F16.gguf"
 GDN_LORA = BASE_DIR / "gdn_s3_final.gguf"
-IMATRIX = BASE_DIR / "imatrix_rco_v4_abliterated.gguf"
+IMATRIX = (
+    BASE_DIR / "imatrix_unsloth.gguf"
+    if (BASE_DIR / "imatrix_unsloth.gguf").exists() or not (BASE_DIR / "imatrix.gguf").exists()
+    else BASE_DIR / "imatrix.gguf"
+)
+DEFAULT_TARGET_EXCLUDE = "IQ1_S,IQ1_M,Q1_0,IQ2_XXS,IQ2_XS,IQ2_S,Q2_K"
 DEFAULT_NVME_WORK_DIR = Path(os.environ.get("RCO_WORK_DIR") or "./work")
 BF16_SRC = DEFAULT_NVME_WORK_DIR / "Qwen3.8-27B-BF16.gguf"
 
@@ -247,7 +252,7 @@ def quantize_rco_v3(
     state_file: str = "",
     output_type: str = "Q6_K",
     embd_type: str = "Q5_K",
-    target_exclude: str = "",
+    target_exclude: str = DEFAULT_TARGET_EXCLUDE,
     threads: int = 24,
     pure_qtype: bool = False,
     imatrix_path: Path = IMATRIX,
@@ -387,7 +392,15 @@ def main() -> None:
     ap.add_argument("--ssm-gate-type", type=str, default="F32", help="F32 or F16 or Q8_0")
     ap.add_argument("--output-type", type=str, default="Q6_K")
     ap.add_argument("--embd-type", type=str, default="Q5_K")
-    ap.add_argument("--target-exclude", type=str, default="")
+    ap.add_argument(
+        "--target-exclude",
+        type=str,
+        default=DEFAULT_TARGET_EXCLUDE,
+        help=(
+            f"Comma-separated qtypes excluded from DP knapsack allocation (default: {DEFAULT_TARGET_EXCLUDE} "
+            "to prevent 1-bit/2-bit degradation on sensitive GDN ssm_out tensors; pass '' to allow all)"
+        ),
+    )
     ap.add_argument("--threads", type=int, default=24)
     ap.add_argument("--out-name", type=str, default="")
     ap.add_argument("--out-path", type=Path, default=None, help="Explicit output GGUF path (overrides --out-dir/--out-name)")

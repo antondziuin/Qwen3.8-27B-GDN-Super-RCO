@@ -1,0 +1,111 @@
+{
+  "name": "RCOv4_Abliterated_7xIQ2",
+  "model": "Qwen3.8-27B-RCOv4-Abliterated-DP-11.2GiB.gguf",
+  "lora": null,
+  "size_gib": 11.2,
+  "server_cfg": {
+    "np": 24,
+    "ctx": 442368,
+    "kvu": false,
+    "batch": 2048,
+    "ubatch": 512,
+    "cache_k": "q8_0",
+    "cache_v": "q8_0",
+    "backend_sampling": false
+  },
+  "benchmarks": {
+    "gpqa": {
+      "acc": 70.2,
+      "ci95": [
+        63.5,
+        76.14
+      ],
+      "correct": 139,
+      "total": 198,
+      "truncated_pct": 26.26,
+      "finished_pct": 73.74,
+      "cond_acc_finished": 95.21,
+      "avg_tokens": 7909.4,
+      "avg_decode_tps": 19.1,
+      "avg_prompt_tps": 734.0,
+      "sampling": {
+        "temp": 0.6,
+        "max_tokens": 16384,
+        "thinking": true
+      },
+      "elapsed_min": 67.77
+    },
+    "humaneval": {
+      "pass_at_1": 92.07,
+      "ci95": [
+        86.91,
+        95.31
+      ],
+      "passed": 151,
+      "total": 164,
+      "truncated_pct": 3.66,
+      "avg_tokens": 738.0,
+      "avg_decode_tps": 17.6,
+      "sampling": {
+        "temp": 0.6,
+        "max_tokens": 4096,
+        "thinking": true
+      },
+      "elapsed_min": 7.67
+    },
+    "ifbench_think": {
+      "strict_acc": 71.0,
+      "strict_ci95": [
+        65.63,
+        75.84
+      ],
+      "strict_passed": 213,
+      "loose_acc": 76.0,
+      "loose_ci95": [
+        70.86,
+        80.48
+      ],
+      "loose_passed": 228,
+      "total": 300,
+      "truncated_pct": 6.33,
+      "finished_pct": 93.67,
+      "cond_strict_finished": 75.44,
+      "avg_tokens": 4342.2,
+      "avg_decode_tps": 19.2,
+      "sampling": {
+        "temp": 0.6,
+        "max_tokens": 16384,
+        "thinking": true
+      },
+      "elapsed_min": 57.25
+    },
+    "ifbench_nothink": {
+      "strict_acc": 39.33,
+      "strict_ci95": [
+        33.97,
+        44.96
+      ],
+      "strict_passed": 118,
+      "loose_acc": 41.67,
+      "loose_ci95": [
+        36.23,
+        47.32
+      ],
+      "loose_passed": 125,
+      "total": 300,
+      "truncated_pct": 8.67,
+      "finished_pct": 91.33,
+      "cond_strict_finished": 41.97,
+      "avg_tokens": 463.2,
+      "avg_decode_tps": 26.3,
+      "sampling": {
+        "temp": 0.0,
+        "max_tokens": 2048,
+        "thinking": false
+      },
+      "elapsed_min": 5.07
+    }
+  },
+  "elapsed_min": 137.79,
+  "note": "Initial v4.0 abliterated 11.20 GiB build (7 GDN ssm_out tensors assigned IQ2_XS by legacy DP recipe prior to enforcing full IQ1/IQ2 exclusion); archived for transparency pending v4.1 RCOv4_Abliterated_noIQ2 962-prompt canonical evaluation."
+}

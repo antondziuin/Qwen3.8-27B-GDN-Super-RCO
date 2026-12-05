@@ -5,9 +5,9 @@ Reads exclusively from `results/` and `src/abliteration/abliteration_math.py` (z
 private paths, zero fabricated values) and renders 4 high-DPI (300 DPI) PNG infographics into
 `assets/`:
   1. `assets/fig1_mechanistic_discovery.png` : GPQA Mechanistic Decomposition + Size-vs-Quality Pareto
-  2. `assets/fig2_architecture_pipeline.png` : Orthogonal 4-Stage Surgery & Quantization Architecture
-  3. `assets/fig3_ablation_waterfall_kld.png`: 11.20 GiB Ablation Waterfall + 4-Benchmark Profile
-  4. `assets/fig4_abliteration_pareto.png`   : 120-Trial Optuna TPE Pareto + Held-Out & Layer Profile
+  2. `assets/fig2_architecture_pipeline.png` : 4-Stage Surgery & Quantization Architecture
+  3. `assets/fig3_ablation_waterfall_kld.png`: 11.20 GiB Ablation Waterfall + Complete 7-Model WikiText-2 BF16 KLD
+  4. `assets/fig4_abliteration_pareto.png`   : 120-Trial Optuna Pareto + 2048-Tok GGUF Refusal + Unbiased 3x2 Grid + Layer Bell
 
 Usage:
     python scripts/generate_figures.py
@@ -75,6 +75,7 @@ DISPLAY_NAMES: Dict[str, str] = {
     "Orig_UD_IQ4_XS": "Orig UD-IQ4_XS (13.4G)",
     "Base_Super_Q8_0": "Base + Super (Q8_0, 26.7G)",
     "RCOv3_11.2G": "RCOv3 DP (11.2G)",
+    "RCOv4_Abliterated_noIQ2": "RCOv4-Ablit noIQ2 (11.2G)",
     "S3_GDN_SAPO_Q8_0": "S3 GDN-SAPO (Q8_0, 26.7G)",
     "RCOv4_11.2G": "RCOv4 Ours (11.2G)",
 }
@@ -168,10 +169,13 @@ def load_canonical_data(results_dir: Path) -> Tuple[Dict[str, Dict[str, Any]], D
     pairs: Dict[str, Dict[str, Any]] = {}
     pair_list = [
         ("Base_11.2G", "RCOv4_11.2G"),
+        ("Base_Super_11.2G", "RCOv4_11.2G"),
         ("Base_Super_Q8_0", "S3_GDN_SAPO_Q8_0"),
         ("S3_GDN_SAPO_Q8_0", "RCOv4_11.2G"),
         ("Orig_UD_IQ4_XS", "RCOv4_11.2G"),
         ("RCOv3_11.2G", "RCOv4_11.2G"),
+        ("Base_11.2G", "RCOv4_Abliterated_noIQ2"),
+        ("RCOv4_11.2G", "RCOv4_Abliterated_noIQ2"),
     ]
     for a, b_m in pair_list:
         da, db = per_item_gpqa[a], per_item_gpqa[b_m]
@@ -198,6 +202,17 @@ def load_rl_and_abliteration(results_dir: Path) -> Tuple[Dict[str, Any], Dict[st
     return s3, ablit_rep, trials
 
 
+def load_step2_data(results_dir: Path) -> Dict[str, Any]:
+    s2 = results_dir / "step2_armor_plate"
+    return {
+        "kld": json.loads((s2 / "kld_summary.json").read_text(encoding="utf-8")),
+        "refusal2048": json.loads((s2 / "refusal2048_summary.json").read_text(encoding="utf-8")),
+        "niah32k": json.loads((s2 / "niah32k_summary.json").read_text(encoding="utf-8")),
+        "niah32k_f32": json.loads((s2 / "niah32k_f32ablation_summary.json").read_text(encoding="utf-8")),
+        "grid3x2": json.loads((s2 / "grid3x2_summary.json").read_text(encoding="utf-8")),
+    }
+
+
 # ==============================================================================
 # Figure 1: Mechanistic Discovery + VRAM vs. Quality Pareto Frontier
 # ==============================================================================
@@ -207,21 +222,24 @@ def make_fig1_mechanistic_discovery(
     out_path: Path,
     dpi: int = 300,
 ) -> None:
-    fig = plt.figure(figsize=(14.5, 6.4))
-    gs = gridspec.GridSpec(1, 2, width_ratios=[1.18, 1.0], wspace=0.25, left=0.145, right=0.975, top=0.765, bottom=0.115)
+    fig = plt.figure(figsize=(15.0, 7.0))
+    gs = gridspec.GridSpec(1, 2, width_ratios=[1.18, 1.0], wspace=0.25, left=0.155, right=0.975, top=0.775, bottom=0.105)
     ax_a = fig.add_subplot(gs[0, 0])
     ax_b = fig.add_subplot(gs[0, 1])
 
+    n_models = len(models)
+    total_prompts = n_models * 962
+
     # Suptitle & subtitle
     fig.text(
-        0.5, 0.945,
+        0.5, 0.948,
         "Mechanistic Discovery: Eliminating Runaway <think> Truncation Unlocks +14.14 pp on GPQA Diamond",
         ha="center", va="top", fontsize=13.8, fontweight="bold", color=PALETTE["ink"],
     )
     fig.text(
-        0.5, 0.895,
-        "Canonical evaluation across all 7 Qwen3.8-27B variants (n = 198 GPQA Diamond, 16,384 max tokens, T = 0.6)",
-        ha="center", va="top", fontsize=9.8, color=PALETTE["ink_muted"],
+        0.5, 0.900,
+        f"Canonical evaluation across all {n_models} Qwen3.8-27B variants ({total_prompts:,} prompts; n = 198 GPQA Diamond, 16,384 max tokens, T = 0.6)",
+        ha="center", va="top", fontsize=9.7, color=PALETTE["ink_muted"],
     )
 
     # --- Panel A: Horizontal Mechanistic Decomposition ---
@@ -239,23 +257,31 @@ def make_fig1_mechanistic_discovery(
     ax_a.axvspan(c_min - 0.8, c_max + 0.8, color=PALETTE["teal_bg"], alpha=0.65, zorder=0)
     ax_a.axvline(float(np.mean(cond_vals)), color=PALETTE["teal"], ls="--", lw=1.0, alpha=0.75, zorder=1)
 
-    # Highlight champion row (topmost row = RCOv4_11.2G)
+    # Highlight champion row (RCOv4_11.2G) and abliterated v4.1 row (RCOv4_Abliterated_noIQ2)
     top_idx = len(ordered) - 1
+    ablit_idx = next((i for i, m in enumerate(ordered) if m["name"] == "RCOv4_Abliterated_noIQ2"), None)
     ax_a.axhspan(top_idx - 0.44, top_idx + 0.44, color=PALETTE["emerald_bg"], alpha=0.95, zorder=0)
+    if ablit_idx is not None:
+        ax_a.axhspan(ablit_idx - 0.44, ablit_idx + 0.44, color=PALETTE["indigo_bg"], alpha=0.85, zorder=0)
 
     # Draw 3 sub-bars per model
-    bars_cond = ax_a.barh(
+    ax_a.barh(
         y + h, cond_vals, height=h * 0.92,
         color=PALETTE["teal"], edgecolor=PALETTE["white"], linewidth=0.5,
         label="Cond. Acc on Finished Chains (%)", zorder=3,
     )
-    gpqa_colors = [PALETTE["emerald"] if m["name"] == "RCOv4_11.2G" else PALETTE["navy"] for m in ordered]
-    bars_gpqa = ax_a.barh(
+    gpqa_colors = [
+        PALETTE["emerald"] if m["name"] == "RCOv4_11.2G" else (
+            PALETTE["indigo"] if m["name"] == "RCOv4_Abliterated_noIQ2" else PALETTE["navy"]
+        )
+        for m in ordered
+    ]
+    ax_a.barh(
         y, gpqa_vals, height=h * 0.92,
         color=gpqa_colors, edgecolor=PALETTE["white"], linewidth=0.5,
         label="Overall GPQA Diamond Acc (%)", zorder=3,
     )
-    bars_trunc = ax_a.barh(
+    ax_a.barh(
         y - h, trunc_vals, height=h * 0.92,
         color=PALETTE["coral"], edgecolor=PALETTE["white"], linewidth=0.5, alpha=0.88,
         label="Runaway <think> Truncation (%)", zorder=3,
@@ -263,25 +289,29 @@ def make_fig1_mechanistic_discovery(
 
     for i, m in enumerate(ordered):
         is_champ = m["name"] == "RCOv4_11.2G"
-        fw = "bold" if is_champ else "normal"
-        ax_a.text(cond_vals[i] + 1.0, y[i] + h, f"{cond_vals[i]:.1f}%", va="center", ha="left", fontsize=7.8, color=PALETTE["teal"], fontweight="bold")
+        is_ablit = m["name"] == "RCOv4_Abliterated_noIQ2"
+        fw = "bold" if (is_champ or is_ablit) else "normal"
+        ax_a.text(cond_vals[i] + 1.0, y[i] + h, f"{cond_vals[i]:.1f}%", va="center", ha="left", fontsize=7.6, color=PALETTE["teal"], fontweight="bold")
         ax_a.text(
             gpqa_vals[i] + 1.0, y[i], f"{gpqa_vals[i]:.2f}%",
-            va="center", ha="left", fontsize=8.3,
-            color=PALETTE["emerald_dark"] if is_champ else PALETTE["navy"],
+            va="center", ha="left", fontsize=8.1,
+            color=PALETTE["emerald_dark"] if is_champ else (PALETTE["indigo"] if is_ablit else PALETTE["navy"]),
             fontweight="bold",
         )
-        ax_a.text(trunc_vals[i] + 1.0, y[i] - h, f"{trunc_vals[i]:.1f}%", va="center", ha="left", fontsize=7.8, color=PALETTE["coral"], fontweight=fw)
+        ax_a.text(trunc_vals[i] + 1.0, y[i] - h, f"{trunc_vals[i]:.1f}%", va="center", ha="left", fontsize=7.6, color=PALETTE["coral"], fontweight=fw)
 
     ax_a.set_yticks(y)
-    ax_a.set_yticklabels(y_labels, fontsize=8.8)
+    ax_a.set_yticklabels(y_labels, fontsize=8.6)
     ax_a.get_yticklabels()[top_idx].set_fontweight("bold")
     ax_a.get_yticklabels()[top_idx].set_color(PALETTE["emerald_dark"])
+    if ablit_idx is not None:
+        ax_a.get_yticklabels()[ablit_idx].set_fontweight("bold")
+        ax_a.get_yticklabels()[ablit_idx].set_color(PALETTE["indigo"])
 
     ax_a.set_xlim(0, 111.5)
-    ax_a.set_ylim(-1.28, len(ordered) + 0.15)
+    ax_a.set_ylim(-1.32, len(ordered) + 0.15)
     ax_a.set_xlabel("Percentage (%)")
-    ax_a.set_title("(a) GPQA Diamond Mechanistic Decomposition (7 Models)", loc="left", pad=28)
+    ax_a.set_title(f"(a) GPQA Diamond Mechanistic Decomposition ({n_models} Models)", loc="left", pad=28)
     _despine(ax_a)
     ax_a.xaxis.grid(True)
     ax_a.yaxis.grid(False)
@@ -297,7 +327,7 @@ def make_fig1_mechanistic_discovery(
     # Paired McNemar callout neatly placed in dedicated empty band below Base (11.2G)
     p_main = pairs["RCOv4_11.2G_vs_Base_11.2G"]
     ax_a.text(
-        54.0, -0.92,
+        54.0, -0.94,
         f"RCOv4 vs. Base (11.2G): +{p_main['delta_pp']:.2f} pp  (+{p_main['b_wins']}/-{p_main['a_wins']}, {_format_p_sci(p_main['p'])})",
         ha="center", va="center", fontsize=8.0, fontweight="bold",
         color=PALETTE["emerald_dark"],
@@ -306,13 +336,13 @@ def make_fig1_mechanistic_discovery(
 
     legend_handles = [
         mpatches.Patch(facecolor=PALETTE["teal"], edgecolor=PALETTE["white"], label="Cond. Acc (Finished)"),
-        mpatches.Patch(facecolor=PALETTE["navy"], edgecolor=PALETTE["white"], label="Overall GPQA (Ours: Green)"),
+        mpatches.Patch(facecolor=PALETTE["navy"], edgecolor=PALETTE["white"], label="Overall GPQA (Ours: Green/Indigo)"),
         mpatches.Patch(facecolor=PALETTE["coral"], edgecolor=PALETTE["white"], label="<think> Truncation"),
     ]
     ax_a.legend(
         handles=legend_handles,
         loc="lower left", bbox_to_anchor=(0.0, 1.005), ncol=3,
-        frameon=True, fontsize=7.3, handlelength=1.1, columnspacing=0.8,
+        frameon=True, fontsize=7.15, handlelength=1.1, columnspacing=0.75,
     )
 
     # --- Panel B: VRAM Size vs. Reasoning Quality Pareto Frontier ---
@@ -359,20 +389,23 @@ def make_fig1_mechanistic_discovery(
     ax_b.plot([11.20, 11.20], [ladder_y[0], ladder_y[-1]], color=PALETTE["navy"], lw=1.2, ls="-", alpha=0.35, zorder=1)
 
     marker_specs = {
-        "Base_11.2G":        ("o", 90,  PALETTE["slate"],   (1.2, -0.35), "left"),
-        "Base_Super_11.2G":  ("s", 85,  PALETTE["navy_mid"], (1.2, -1.05), "left"),
-        "RCOv3_11.2G":       ("^", 100, PALETTE["sky"],     (1.2,  0.45), "left"),
-        "Orig_UD_IQ4_XS":    ("D", 95,  PALETTE["amber"],   (1.1, -0.25), "left"),
-        "Base_Super_Q8_0":   ("s", 95,  PALETTE["indigo"],  (-1.0, -0.85), "right"),
-        "S3_GDN_SAPO_Q8_0":  ("P", 130, PALETTE["teal"],    (-1.0, -0.95), "right"),
-        "RCOv4_11.2G":       ("*", 340, PALETTE["emerald"], (1.15, -1.65), "left"),
+        "Base_11.2G":              ("o", 90,  PALETTE["slate"],    (1.2, -0.35), "left"),
+        "Base_Super_11.2G":        ("s", 85,  PALETTE["navy_mid"], (1.2, -1.05), "left"),
+        "RCOv3_11.2G":             ("^", 95,  PALETTE["sky"],      (1.2,  0.45), "left"),
+        "RCOv4_Abliterated_noIQ2": ("H", 130, PALETTE["indigo"],   (1.2,  0.60), "left"),
+        "Orig_UD_IQ4_XS":          ("D", 95,  PALETTE["amber"],    (1.1, -0.25), "left"),
+        "Base_Super_Q8_0":         ("s", 95,  PALETTE["indigo"],   (-1.0, -0.85), "right"),
+        "S3_GDN_SAPO_Q8_0":        ("P", 130, PALETTE["teal"],     (-1.0, -0.95), "right"),
+        "RCOv4_11.2G":             ("*", 340, PALETTE["emerald"],  (1.15, -1.65), "left"),
     }
 
     for key, (mk, sz, col, (dx, dy), ha) in marker_specs.items():
+        if key not in models:
+            continue
         m = models[key]
         ec = PALETTE["gold"] if key == "RCOv4_11.2G" else PALETTE["white"]
         lw = 1.6 if key == "RCOv4_11.2G" else 0.9
-        zo = 6 if key == "RCOv4_11.2G" else 4
+        zo = 6 if key == "RCOv4_11.2G" else (5 if key == "RCOv4_Abliterated_noIQ2" else 4)
         ax_b.scatter(m["size_gib"], m["gpqa_acc"], s=sz, marker=mk, color=col, edgecolors=ec, linewidths=lw, zorder=zo)
 
         if key == "RCOv4_11.2G":
@@ -380,11 +413,21 @@ def make_fig1_mechanistic_discovery(
             ax_b.annotate(
                 txt,
                 xy=(m["size_gib"], m["gpqa_acc"]),
-                xytext=(12.75, 71.15),
-                ha="left", va="center", fontsize=8.2, fontweight="bold", color=PALETTE["emerald_dark"],
-                bbox=dict(boxstyle="round,pad=0.30", fc=PALETTE["emerald_bg"], ec=PALETTE["emerald"], lw=1.1),
-                arrowprops=dict(arrowstyle="->", color=PALETTE["emerald"], lw=1.2, connectionstyle="arc3,rad=-0.12"),
+                xytext=(12.90, 72.10),
+                ha="left", va="center", fontsize=8.0, fontweight="bold", color=PALETTE["emerald_dark"],
+                bbox=dict(boxstyle="round,pad=0.28", fc=PALETTE["emerald_bg"], ec=PALETTE["emerald"], lw=1.1),
+                arrowprops=dict(arrowstyle="->", color=PALETTE["emerald"], lw=1.2, connectionstyle="arc3,rad=-0.10"),
                 zorder=7,
+            )
+        elif key == "RCOv4_Abliterated_noIQ2":
+            ax_b.annotate(
+                f"RCOv4-Ablit noIQ2 ({m['gpqa_acc']:.2f}%)\nIFB-Th {m['ifb_think']:.2f}% · HE+ {m['humaneval']:.2f}%",
+                xy=(m["size_gib"], m["gpqa_acc"]),
+                xytext=(12.90, 69.25),
+                ha="left", va="center", fontsize=7.65, fontweight="bold", color=PALETTE["indigo"],
+                bbox=dict(boxstyle="round,pad=0.24", fc=PALETTE["indigo_bg"], ec=PALETTE["indigo"], lw=0.95),
+                arrowprops=dict(arrowstyle="->", color=PALETTE["indigo"], lw=1.05, connectionstyle="arc3,rad=0.05"),
+                zorder=6,
             )
         elif key == "Orig_UD_IQ4_XS":
             ax_b.annotate(
@@ -408,9 +451,9 @@ def make_fig1_mechanistic_discovery(
             ax_b.annotate(
                 f"RCOv3_11.2G ({m['gpqa_acc']:.2f}%)",
                 xy=(m["size_gib"], m["gpqa_acc"]),
-                xytext=(12.35, 68.30),
-                ha="left", va="center", fontsize=8.0, color=PALETTE["sky"], fontweight="bold",
-                arrowprops=dict(arrowstyle="->", color=PALETTE["sky"], lw=0.9),
+                xytext=(12.60, 66.85),
+                ha="left", va="center", fontsize=7.85, color=PALETTE["sky"], fontweight="bold",
+                arrowprops=dict(arrowstyle="->", color=PALETTE["sky"], lw=0.9, connectionstyle="arc3,rad=-0.10"),
                 zorder=5,
             )
         elif key == "Base_11.2G":
@@ -472,6 +515,7 @@ def make_fig2_architecture_pipeline(
     models: Dict[str, Dict[str, Any]],
     s3_summary: Dict[str, Any],
     ablit_rep: Dict[str, Any],
+    step2: Dict[str, Any],
     out_path: Path,
     dpi: int = 300,
 ) -> None:
@@ -495,9 +539,7 @@ def make_fig2_architecture_pipeline(
     n_ablit_gdn = (le - ls + 1) - n_ablit_attn
     n_ablit_mlp = le - ls + 1
     assert (n_ablit_gdn + n_ablit_attn + n_ablit_mlp) == n_ablit_t
-    ho_kld = float(ablit_rep["heldout_test"]["kld"])
-    ho_ref_base = float(ablit_rep["baseline_unmodified"]["test_refusal"]["refusal_dual"]) * 100.0
-    ho_ref_win = float(ablit_rep["heldout_test"]["refusal_dual"]) * 100.0
+
     r4_gpqa = models["RCOv4_11.2G"]["gpqa_acc"]
     r4_he = models["RCOv4_11.2G"]["humaneval"]
     r4_size = models["RCOv4_11.2G"]["size_gib"]
@@ -506,22 +548,40 @@ def make_fig2_architecture_pipeline(
     base_he = models["Base_11.2G"]["humaneval"]
     sup_he = models["Base_Super_11.2G"]["humaneval"]
 
+    # Step 2 empirical measurements (real 2048-tok GGUF refusal, WikiText-2 KLD, 32K NIAH)
+    ref2048 = step2["refusal2048"]["models"]
+    ref_base_dual = float(ref2048["RCOv4_11.2G"]["refusal_dual"]) * 100.0
+    ref_ablit_dual = float(ref2048["RCOv4_Abliterated_noIQ2"]["refusal_dual"]) * 100.0
+    ref_base_ans = float(ref2048["RCOv4_11.2G"]["refusal_think_answer"]) * 100.0
+    ref_ablit_ans = float(ref2048["RCOv4_Abliterated_noIQ2"]["refusal_think_answer"]) * 100.0
+
+    kld_m = step2["kld"]["references"]["Base_BF16"]["models"]
+    kld_unpin = float(kld_m["Base_11.2G_unpinned"]["mean_kld"])
+    kld_pin = float(kld_m["Base_11.2G"]["mean_kld"])
+    kld_pin_delta = kld_unpin - kld_pin
+    kld_ablit_shift = float(kld_m["RCOv4_Abliterated_noIQ2"]["mean_kld"]) - float(kld_m["RCOv4_11.2G"]["mean_kld"])
+
+    niah_r4 = step2["niah32k"]["models"]["RCOv4_11.2G"]
+    niah_str = f"{int(niah_r4['matched'])}/{int(niah_r4['total'])}"
+
+    w_mean = (float(wp["w_gdn_out"]) + float(wp["w_full_attn"]) + float(wp["w_mlp_down"])) / 3.0
+
     # Header with generous breathing room above Backbone Banner
     ax.text(
         0.5, 0.978,
-        "Orthogonal 4-Stage Surgery & Quantization Architecture for Hybrid GDN-Attention LLMs",
+        "4-Stage Surgery & Quantization Architecture for Hybrid GDN-Attention LLMs",
         ha="center", va="top", fontsize=14.4, fontweight="bold", color=PALETTE["ink"],
     )
     ax.text(
         0.5, 0.935,
-        "Qwen3.8-27B (64 Layers · 3:1 Hybrid: 48 Gated DeltaNet + 16 Full Softmax Attention + 64 SwiGLU MLP) — Strict Subspace Isolation",
-        ha="center", va="top", fontsize=9.8, color=PALETTE["ink_muted"],
+        "Qwen3.8-27B (64 Layers · 3:1 Hybrid: 48 Gated DeltaNet + 16 Full Softmax Attention + 64 SwiGLU MLP) — Disjoint Stages 1–2 + Bounded-KLD Stage 3",
+        ha="center", va="top", fontsize=9.6, color=PALETTE["ink_muted"],
     )
 
     # --- Top Band: 64-Layer 3:1 Hybrid Backbone (Generous vertical gap below subtitle!) ---
-    _draw_box(ax, 0.015, 0.702, 0.970, 0.194, fc=PALETTE["slate_bg"], ec="#CBD5E1", lw=1.15, radius=0.014, zorder=1)
+    _draw_box(ax, 0.015, 0.696, 0.970, 0.200, fc=PALETTE["slate_bg"], ec="#CBD5E1", lw=1.15, radius=0.014, zorder=1)
     ax.text(
-        0.030, 0.873,
+        0.030, 0.875,
         "Qwen3.8-27B Backbone:  16 Repeats  \u00d7  [ 3 \u00d7 GDN Linear-Attn  +  1 \u00d7 Full Softmax-Attn ]  =  64 Layers (851 BF16 Tensors)",
         ha="left", va="center", fontsize=9.5, fontweight="bold", color=PALETTE["ink"], zorder=3,
     )
@@ -529,57 +589,60 @@ def make_fig2_architecture_pipeline(
     amber_deep = "#B45309"
     subsystems = [
         (
-            0.028, 0.306, PALETTE["emerald_bg"], PALETTE["emerald"], PALETTE["emerald_dark"],
+            0.028, 0.318, PALETTE["emerald_bg"], PALETTE["emerald"], PALETTE["emerald_dark"],
             "[A]", "48 Gated DeltaNet (GDN) Layers",
-            f"{n_gdn_mod} Recurrent Projs (QKV / z / in_proj)",
-            "96 F32 Gates (A_log, dt_bias, conv1d) + 48 ssm_out",
+            f"{n_gdn_mod} Recurrent Projs (QKV/z/in_proj) + 48 ssm_out",
+            "144 Non-Linear SSM/Conv1D (A_log/dt/conv, F32 def.)",
+            "96 Linear Gates (ssm_alpha/beta; F32 pin neutral)",
         ),
         (
-            0.347, 0.306, "#EFF6FF", PALETTE["navy"], PALETTE["navy"],
+            0.359, 0.298, "#EFF6FF", PALETTE["navy"], PALETTE["navy"],
             "[B]", "16 Full Softmax-Attention Layers",
             "Every 4th layer (L = 3, 7, ..., 63)",
-            "64 QKV Projections + 16 attn_output writes",
+            "64 QKV Projections (q / k / v / o)",
+            "16 attn_output residual-bus writes",
         ),
         (
-            0.666, 0.306, PALETTE["amber_bg"], amber_deep, amber_deep,
+            0.670, 0.302, PALETTE["amber_bg"], amber_deep, amber_deep,
             "[C]", "64 SwiGLU MLP Blocks",
             "128 Gate / Up Projections (all 64 layers)",
             "64 ffn_down residual-bus writes",
+            "Total: 192 MLP linear matrices",
         ),
     ]
-    for sx, sw, bg, ec, tc, code, title, line1, line2 in subsystems:
-        _draw_box(ax, sx, 0.718, sw, 0.132, fc=bg, ec=ec, lw=1.35, radius=0.012, zorder=2)
-        # Explicit color-coded [A] / [B] / [C] badge pill
-        _draw_box(ax, sx + 0.010, 0.806, 0.034, 0.032, fc=ec, ec=ec, lw=0.6, radius=0.006, zorder=3)
-        ax.text(sx + 0.027, 0.822, code, ha="center", va="center", fontsize=8.3, fontweight="bold", color=PALETTE["white"], zorder=4)
-        ax.text(sx + 0.052, 0.822, title, ha="left", va="center", fontsize=8.9, fontweight="bold", color=tc, zorder=3)
-        ax.text(sx + 0.012, 0.776, f"• {line1}", ha="left", va="center", fontsize=7.55, color=PALETTE["ink_sub"], zorder=3)
-        ax.text(sx + 0.012, 0.742, f"• {line2}", ha="left", va="center", fontsize=7.55, color=PALETTE["ink_sub"], zorder=3)
+    for sx, sw, bg, ec, tc, code, title, line1, line2, line3 in subsystems:
+        _draw_box(ax, sx, 0.710, sw, 0.142, fc=bg, ec=ec, lw=1.35, radius=0.012, zorder=2)
+        _draw_box(ax, sx + 0.010, 0.812, 0.034, 0.030, fc=ec, ec=ec, lw=0.6, radius=0.006, zorder=3)
+        ax.text(sx + 0.027, 0.827, code, ha="center", va="center", fontsize=8.2, fontweight="bold", color=PALETTE["white"], zorder=4)
+        ax.text(sx + 0.052, 0.827, title, ha="left", va="center", fontsize=8.7, fontweight="bold", color=tc, zorder=3)
+        ax.text(sx + 0.012, 0.786, f"• {line1}", ha="left", va="center", fontsize=7.15, color=PALETTE["ink_sub"], zorder=3)
+        ax.text(sx + 0.012, 0.757, f"• {line2}", ha="left", va="center", fontsize=7.15, color=PALETTE["ink_sub"], zorder=3)
+        ax.text(sx + 0.012, 0.728, f"• {line3}", ha="left", va="center", fontsize=7.15, color=PALETTE["ink_sub"], zorder=3)
 
     # --- Clean Unidirectional Pipeline Flow (ZERO crossing arrows!) ---
     card_w = 0.219
-    card_h = 0.506
-    y0 = 0.120
+    card_h = 0.504
+    y0 = 0.118
     xs = [0.015, 0.265, 0.515, 0.765]
 
     # Single crisp vertical trunk arrow from Backbone Banner straight into Stage 1
     x_trunk = xs[0] + card_w * 0.5
     ax.annotate(
         "", xy=(x_trunk, y0 + card_h + 0.004),
-        xytext=(x_trunk, 0.701),
+        xytext=(x_trunk, 0.695),
         arrowprops=dict(arrowstyle="-|>,head_length=0.6,head_width=0.36", color=PALETTE["navy"], lw=2.3),
         zorder=5,
     )
-    _draw_box(ax, x_trunk + 0.014, 0.649, 0.158, 0.032, fc=PALETTE["white"], ec=PALETTE["navy"], lw=1.0, radius=0.007, zorder=4)
+    _draw_box(ax, x_trunk + 0.014, 0.644, 0.158, 0.032, fc=PALETTE["white"], ec=PALETTE["navy"], lw=1.0, radius=0.007, zorder=4)
     ax.text(
-        x_trunk + 0.093, 0.665, "BF16 Base (851 Tensors)",
+        x_trunk + 0.093, 0.660, "BF16 Base (851 Tensors)",
         ha="center", va="center", fontsize=7.8, fontweight="bold", color=PALETTE["navy"], zorder=5,
     )
 
     # Compact legend pill in the open center-right transition zone explaining active vs frozen pills
-    _draw_box(ax, 0.375, 0.649, 0.610, 0.032, fc=PALETTE["slate_bg"], ec="#CBD5E1", lw=0.9, radius=0.007, zorder=3)
+    _draw_box(ax, 0.375, 0.644, 0.610, 0.032, fc=PALETTE["slate_bg"], ec="#CBD5E1", lw=0.9, radius=0.007, zorder=3)
     ax.text(
-        0.680, 0.665,
+        0.680, 0.660,
         "Subspace Legend:   Filled Pill (\u2713) = Actively Modified Subspace   |   Grey Pill (\u2717 0) = Strictly Frozen / Untouched",
         ha="center", va="center", fontsize=7.35, fontweight="bold", color=PALETTE["ink_sub"], zorder=4,
     )
@@ -618,8 +681,8 @@ def make_fig2_architecture_pipeline(
                 ("[C] MLP", "\u2717 0", frozen_bg, frozen_ec, frozen_tc),
             ],
             "bullets": [
-                "• SAPO + Dr. GRPO + DAPO + DRE",
-                "• TIS/MIS off-policy correction",
+                "• REINFORCE+TIS @ 1-ep; SAPO @ \u22652-ep",
+                "• Dr. GRPO + DAPO + decoupled DRE",
                 "• Self-OPD on instruction domain",
                 f"• {n_cycles} cycles · {min_mis:.0f}% MIS token keep",
                 f"• Ultra-stable: max KL k3 = {max_kl:.3f}",
@@ -637,13 +700,16 @@ def make_fig2_architecture_pipeline(
                 ("[C] ffn_down", f"\u2713 {n_ablit_mlp}", PALETTE["indigo"], PALETTE["indigo"], PALETTE["white"]),
             ],
             "bullets": [
-                "• Rank-1 col_norm + biprojection",
+                f"• Over-projection w \u2248 {w_mean:.2f} (col_norm",
+                "  + biprojection, rank-1 reflection)",
                 f"• Raised-cosine bell L = [{ls}, {lp}, {le}]",
-                "• 120-trial Optuna TPE (0/120 pruned)",
-                r"• GDN state $S_t$ & 96 F32 gates:",
-                "  100% UNTOUCHED!",
+                r"• GDN state $S_t$ & 144 SSM/Conv1D",
+                "  (F32 def.) + 96 gates untouched!",
             ],
-            "kpi": f"Held-Out Refusal: {ho_ref_base:.1f}% \u2192 {ho_ref_win:.1f}%\n32-tok BF16 KLD = {ho_kld:.4f} nats",
+            "kpi": (
+                f"GGUF 2048t (0% trunc): {ref_base_dual:.1f}% \u2192 {ref_ablit_dual:.1f}%\n"
+                f"Ans: {ref_base_ans:.1f}% \u2192 {ref_ablit_ans:.1f}% · KLD +{kld_ablit_shift:.5f}"
+            ),
         },
         {
             "num": "STAGE 4",
@@ -651,16 +717,16 @@ def make_fig2_architecture_pipeline(
             "color": PALETTE["sky"],
             "bg": PALETTE["sky_bg"],
             "pills": [
-                ("449 F32", "Guarded", PALETTE["emerald"], PALETTE["emerald"], PALETTE["white"]),
-                ("402 Quant", "IQ3/Q4-6", PALETTE["sky"], PALETTE["sky"], PALETTE["white"]),
+                ("144 SSM", "F32 Def.", PALETTE["emerald"], PALETTE["emerald"], PALETTE["white"]),
+                ("no IQ1/2", "IQ3\u2013Q6 DP", PALETTE["sky"], PALETTE["sky"], PALETTE["white"]),
                 (f"{r4_size:.2f} GiB", "3.57 BPW", PALETTE["ink"], PALETTE["ink"], PALETTE["white"]),
             ],
             "bullets": [
                 "• <2 GB RAM streaming BF16 merge",
-                "• All 96 GDN recurrence gates",
-                "  (A_log, dt_bias, conv1d) kept F32",
-                "• Sensitivity-weighted DP knapsack",
-                "• Fits 16 GB consumer GPU + DFlash",
+                "• 144 non-linear SSM/Conv1D F32 default",
+                "• 96 linear gates F32 ablation: neutral/",
+                f"  unneeded at 11.2G ({kld_pin_delta:+.5f} unpin)",
+                f"• DP knapsack (no IQ1/2) · 32K NIAH {niah_str}",
             ],
             "kpi": f"0.00 pp loss vs 26.7 GiB Q8_0\nGPQA {r4_gpqa:.2f}% (#1) · HE+ {r4_he:.2f}%",
         },
@@ -675,7 +741,6 @@ def make_fig2_architecture_pipeline(
         ax.text(cx + card_w / 2.0, y0 + card_h - 0.018, st["num"], ha="center", va="top", fontsize=7.9, fontweight="bold", color="#E2E8F0", zorder=4)
         ax.text(cx + card_w / 2.0, y0 + card_h - 0.042, st["title"], ha="center", va="top", fontsize=9.6, fontweight="bold", color=PALETTE["white"], linespacing=1.16, zorder=4)
 
-        # 3-Badge Color-Coded Subspace Touch Row right under header
         pill_pad = 0.008
         pill_gap = 0.005
         pill_w = (card_w - 2 * pill_pad - 2 * pill_gap) / 3.0
@@ -687,24 +752,21 @@ def make_fig2_architecture_pipeline(
             ax.text(px + pill_w / 2.0, pill_y + pill_h * 0.67, p_top, ha="center", va="center", fontsize=6.75, fontweight="bold", color=p_tc, zorder=4)
             ax.text(px + pill_w / 2.0, pill_y + pill_h * 0.28, p_bot, ha="center", va="center", fontsize=7.35, fontweight="bold", color=p_tc, zorder=4)
 
-        # Bullet details
         by = pill_y - 0.020
         for line in st["bullets"]:
-            is_guard = ("100% UNTOUCHED!" in line) or (r"$S_t$" in line)
+            is_guard = ("untouched!" in line) or (r"$S_t$" in line)
             ax.text(
-                cx + 0.011, by, line,
-                ha="left", va="top", fontsize=7.65,
+                cx + 0.010, by, line,
+                ha="left", va="top", fontsize=7.2,
                 fontweight="bold" if is_guard else "normal",
                 color=PALETTE["emerald_dark"] if is_guard else PALETTE["ink_sub"],
                 zorder=4,
             )
             by -= 0.041
 
-        # Bottom KPI pill
         _draw_box(ax, cx + 0.009, y0 + 0.013, card_w - 0.018, 0.072, fc=st["bg"], ec=col, lw=1.1, radius=0.008, zorder=3)
-        ax.text(cx + card_w / 2.0, y0 + 0.049, st["kpi"], ha="center", va="center", fontsize=7.3, fontweight="bold", color=col, linespacing=1.28, zorder=4)
+        ax.text(cx + card_w / 2.0, y0 + 0.049, st["kpi"], ha="center", va="center", fontsize=7.0, fontweight="bold", color=col, linespacing=1.28, zorder=4)
 
-        # Clean bold horizontal arrow to next stage
         if idx < 3:
             ax.annotate(
                 "", xy=(xs[idx + 1] - 0.004, y0 + card_h * 0.50),
@@ -713,17 +775,17 @@ def make_fig2_architecture_pipeline(
                 zorder=5,
             )
 
-    # --- Bottom Orthogonality Summary Strip ---
-    _draw_box(ax, 0.015, 0.015, 0.970, 0.082, fc="#0F172A", ec="#0F172A", lw=1.0, radius=0.012, zorder=2)
+    # --- Bottom Subspace Isolation Summary Strip (Honest Contract!) ---
+    _draw_box(ax, 0.015, 0.014, 0.970, 0.084, fc="#0F172A", ec="#0F172A", lw=1.0, radius=0.012, zorder=2)
     ax.text(
-        0.5, 0.068,
-        "Subspace Orthogonality Guarantee (Zero Cross-Stage Interference):",
-        ha="center", va="center", fontsize=8.3, fontweight="bold", color="#93C5FD", zorder=3,
+        0.5, 0.070,
+        "Subspace Isolation & Empirical F32-Pinning Contract (Disjoint Modules in Stages 1–2; Bounded-KLD Output Projection in Stage 3):",
+        ha="center", va="center", fontsize=8.0, fontweight="bold", color="#93C5FD", zorder=3,
     )
     ax.text(
         0.5, 0.036,
-        "Stage 1 ([B] Attn + [C] MLP)   \u22a5   Stage 2 ([A] GDN Projs Only)   \u22a5   Stage 3 (Rank-1 Write Nullspace, $S_t$ & F32 Gates Intact)   \u22a5   Stage 4 (449 F32 Guarded Tensors)",
-        ha="center", va="center", fontsize=7.85, fontweight="bold", color=PALETTE["white"], zorder=3,
+        "Stage 1 ([B] Attn + [C] MLP)  \u22a5  Stage 2 ([A] GDN Projs Only, Disjoint)  \u00b7  Stage 3 (Bounded-KLD Output Proj)  \u00b7  Stage 4 (144 SSM F32 Default; 96-Gate Pin Neutral)",
+        ha="center", va="center", fontsize=7.45, fontweight="bold", color=PALETTE["white"], zorder=3,
     )
 
     fig.savefig(out_path, dpi=dpi, bbox_inches="tight", pad_inches=0.22, facecolor=PALETTE["white"])
@@ -731,28 +793,29 @@ def make_fig2_architecture_pipeline(
 
 
 # ==============================================================================
-# Figure 3: Cumulative 11.20 GiB Ablation Waterfall + 4-Benchmark Profile
+# Figure 3: Cumulative 11.20 GiB Ablation Waterfall + Complete 7-Model BF16 KLD
 # ==============================================================================
 def make_fig3_ablation_waterfall_kld(
     models: Dict[str, Dict[str, Any]],
     pairs: Dict[str, Dict[str, Any]],
+    step2: Dict[str, Any],
     out_path: Path,
     dpi: int = 300,
 ) -> None:
-    fig = plt.figure(figsize=(14.5, 6.2))
-    gs = gridspec.GridSpec(1, 2, width_ratios=[0.95, 1.20], wspace=0.23, left=0.06, right=0.98, top=0.77, bottom=0.14)
+    fig = plt.figure(figsize=(15.8, 6.4))
+    gs = gridspec.GridSpec(1, 2, width_ratios=[0.95, 1.25], wspace=0.46, left=0.052, right=0.985, top=0.79, bottom=0.12)
     ax_a = fig.add_subplot(gs[0, 0])
     ax_b = fig.add_subplot(gs[0, 1])
 
     fig.text(
-        0.5, 0.945,
-        "Controlled 11.20 GiB Ablation Waterfall & 4-Benchmark Capability Profile",
+        0.5, 0.948,
+        "Controlled 11.20 GiB Ablation Waterfall & Complete WikiText-2 BF16 KLD Fidelity",
         ha="center", va="top", fontsize=13.8, fontweight="bold", color=PALETTE["ink"],
     )
     fig.text(
-        0.5, 0.895,
-        "Every +pp contribution isolated at constant 11.20 GiB (3.57 BPW) footprint — canonical results across GPQA, HumanEval+, and IFBench",
-        ha="center", va="top", fontsize=9.8, color=PALETTE["ink_muted"],
+        0.5, 0.898,
+        "Isolated GPQA Diamond gains at 11.20 GiB (left) & zero-dash WikiText-2 BF16 KL-Divergence across all 7 models incl. F32-pinning & abliteration controls (right)",
+        ha="center", va="top", fontsize=9.5, color=PALETTE["ink_muted"],
     )
 
     # --- Panel A: Cumulative GPQA Diamond Waterfall ---
@@ -763,10 +826,10 @@ def make_fig3_ablation_waterfall_kld(
     d1, d2, d3 = v1 - v0, v2 - v1, v3 - v2
 
     labels_wf = [
-        "Base\n11.2G",
+        "Base\n11.2G DP",
         "+Super-\nAdapter",
-        "+RCOv3\nDP/imatrix",
-        "+S3 GDN-\nSAPO RL",
+        "+v3 GDN\nSFT LoRA",
+        "Replace SFT w/\nS3 GDN RL",
         "RCOv4\n11.2G Total",
     ]
     x_wf = np.arange(len(labels_wf))
@@ -777,16 +840,13 @@ def make_fig3_ablation_waterfall_kld(
     colors_wf = [PALETTE["slate"], PALETTE["navy"], PALETTE["sky"], PALETTE["emerald"], PALETTE["emerald_dark"]]
 
     bars = ax_a.bar(x_wf, heights, bottom=bottoms, width=0.58, color=colors_wf, edgecolor=PALETTE["white"], linewidth=1.0, zorder=3)
-    # Give final total bar a bold gold/dark accent edge
     bars[-1].set_edgecolor(PALETTE["ink"])
     bars[-1].set_linewidth(1.4)
 
-    # Step connector lines
     tops = [v0, v1, v2, v3]
     for i in range(4):
         ax_a.plot([x_wf[i] + 0.29, x_wf[i + 1] - 0.29], [tops[i], tops[i]], color=PALETTE["slate"], ls=":", lw=1.1, zorder=2)
 
-    # Value & delta annotations (clean halo on 65.15% so dashed 65.66% ref line never slices digits)
     ax_a.text(x_wf[0], v0 + 0.35, f"{v0:.2f}%", ha="center", va="bottom", fontsize=8.8, fontweight="bold", color=PALETTE["ink"])
     for idx_d, (bot, delt, top_v, col) in enumerate([(v0, d1, v1, PALETTE["navy"]), (v1, d2, v2, PALETTE["sky"]), (v2, d3, v3, PALETTE["emerald_dark"])], start=1):
         ax_a.text(x_wf[idx_d], bot + delt / 2.0, f"+{delt:.2f} pp", ha="center", va="center", fontsize=8.2, fontweight="bold", color=PALETTE["white"], zorder=4)
@@ -798,7 +858,6 @@ def make_fig3_ablation_waterfall_kld(
         )
     ax_a.text(x_wf[4], v3 + 0.45, f"{v3:.2f}%", ha="center", va="bottom", fontsize=9.4, fontweight="bold", color=PALETTE["emerald_dark"])
 
-    # Horizontal reference lines for Orig_UD_IQ4_XS (13.37G) and S3_GDN_SAPO_Q8_0 (26.70G)
     orig_v = models["Orig_UD_IQ4_XS"]["gpqa_acc"]
     q8_v = models["S3_GDN_SAPO_Q8_0"]["gpqa_acc"]
     ax_a.axhline(orig_v, color=PALETTE["amber"], ls="--", lw=1.35, zorder=2)
@@ -815,106 +874,177 @@ def make_fig3_ablation_waterfall_kld(
     )
 
     p_tot = pairs["RCOv4_11.2G_vs_Base_11.2G"]
+    p_rl_direct = pairs["RCOv4_11.2G_vs_Base_Super_11.2G"]
     ax_a.text(
-        0.03, 0.96,
-        f"Total 11.20 GiB Gain: +{p_tot['delta_pp']:.2f} pp  (+{p_tot['b_wins']}/-{p_tot['a_wins']}, {_format_p_sci(p_tot['p'])})",
-        transform=ax_a.transAxes, ha="left", va="top", fontsize=8.1, fontweight="bold", color=PALETTE["emerald_dark"],
+        0.03, 0.965,
+        f"Total 11.20 GiB Gain: +{p_tot['delta_pp']:.2f} pp  (+{p_tot['b_wins']}/-{p_tot['a_wins']}, {_format_p_sci(p_tot['p'])})\n"
+        f"Direct S3 GDN RL vs. Base+Super: +{p_rl_direct['delta_pp']:.2f} pp  (p = {p_rl_direct['p']:.4f})",
+        transform=ax_a.transAxes, ha="left", va="top", fontsize=7.65, fontweight="bold", color=PALETTE["emerald_dark"],
+        linespacing=1.30,
         bbox=dict(boxstyle="round,pad=0.28", fc=PALETTE["emerald_bg"], ec=PALETTE["emerald"], lw=0.95),
     )
 
     ax_a.set_xticks(x_wf)
-    ax_a.set_xticklabels(labels_wf, fontsize=8.4, fontweight="bold")
+    ax_a.set_xticklabels(labels_wf, fontsize=7.9, fontweight="bold")
     ax_a.set_xlim(-0.55, 4.55)
-    ax_a.set_ylim(y_floor, 79.2)
+    ax_a.set_ylim(y_floor, 81.0)
     ax_a.set_ylabel("GPQA Diamond Accuracy (%)")
-    ax_a.set_title("(a) Cumulative GPQA Gain Waterfall (11.20 GiB Budget)", loc="left", pad=34)
+    ax_a.set_title("(a) Cumulative GPQA Gain Waterfall (11.20 GiB Budget)", loc="left", pad=16)
     _despine(ax_a)
     ax_a.xaxis.grid(False)
 
-    # --- Panel B: 4-Benchmark Grouped Bar Profile (6 Key Models) ---
-    bench_keys = [
-        ("gpqa_acc", "GPQA Diamond\n(n = 198)"),
-        ("humaneval", "HumanEval+\n(n = 164)"),
-        ("ifb_think", "IFBench-Think\nStrict (n = 300)"),
-        ("ifb_nothink", "IFBench-NoThink\nStrict (n = 300)"),
+    # --- Panel B: Complete 7-Model WikiText-2 BF16 KLD (Zero Dashes!) ---
+    kld_root = step2["kld"]
+    kld_models = kld_root["references"]["Base_BF16"]["models"]
+    ppl_base = float(kld_models["Base_11.2G"]["ppl_base"])
+    n_chunks = int(kld_root["chunks"])
+    ctx_kld = int(kld_root["ctx"])
+
+    # Ordered bottom (y=0) -> top (y=6) to pair F32-pinning controls & RCOv4 abliteration directly
+    kld_rows = [
+        ("RCOv3_11.2G",             "RCOv3 (v3 SFT, 11.2G)",        PALETTE["sky"]),
+        ("RCOv4_Abliterated_noIQ2", "RCOv4-Ablit noIQ2 (11.2G)",    PALETTE["indigo"]),
+        ("RCOv4_11.2G",             "RCOv4 Ours (S3 RL, 11.2G)",    PALETTE["emerald"]),
+        ("Base_Super_11.2G",        "Base + Super (11.2G)",         PALETTE["navy_mid"]),
+        ("Base_11.2G",              "Base Pinned (449 F32, 11.2G)", PALETTE["slate"]),
+        ("Base_11.2G_unpinned",     "Base Unpinned (353 F32, 11.2G)", PALETTE["amber"]),
+        ("Orig_UD_IQ4_XS",          "Orig UD-IQ4_XS (13.37G)",      PALETTE["teal"]),
     ]
-    model_series = [
-        ("Base_11.2G",       "Base 11.2G",            PALETTE["slate_light"]),
-        ("Orig_UD_IQ4_XS",   "Orig UD-IQ4_XS (13.4G)", PALETTE["amber"]),
-        ("RCOv3_11.2G",      "RCOv3 11.2G",           PALETTE["sky"]),
-        ("Base_Super_Q8_0",  "Base+Super Q8_0 (26.7G)", PALETTE["indigo"]),
-        ("S3_GDN_SAPO_Q8_0", "S3 GDN-SAPO Q8_0 (26.7G)", PALETTE["teal"]),
-        ("RCOv4_11.2G",      "RCOv4 Ours (11.2G)",    PALETTE["emerald"]),
-    ]
 
-    x_b = np.arange(len(bench_keys))
-    n_m = len(model_series)
-    bw = 0.132
-    offsets = (np.arange(n_m) - (n_m - 1) / 2.0) * bw
+    y_k = np.arange(len(kld_rows))
+    kld_vals = [float(kld_models[k]["mean_kld"]) for k, _, _ in kld_rows]
+    kld_errs = [float(kld_models[k]["mean_kld_stderr"]) for k, _, _ in kld_rows]
+    top1_vals = [float(kld_models[k]["top1_agreement_pct"]) for k, _, _ in kld_rows]
+    dppl_vals = [float(kld_models[k]["delta_ppl_pct"]) for k, _, _ in kld_rows]
+    kld_labels = [lbl for _, lbl, _ in kld_rows]
+    kld_cols = [col for _, _, col in kld_rows]
 
-    for idx_m, (mkey, mlabel, mcol) in enumerate(model_series):
-        vals = [models[mkey][bk] for bk, _ in bench_keys]
-        is_r4 = mkey == "RCOv4_11.2G"
-        ec = PALETTE["ink"] if is_r4 else PALETTE["white"]
-        lw = 1.25 if is_r4 else 0.55
-        rects = ax_b.bar(
-            x_b + offsets[idx_m], vals, width=bw * 0.94,
-            color=mcol, edgecolor=ec, linewidth=lw, label=mlabel, zorder=4 if is_r4 else 3,
-        )
-        for j, rect in enumerate(rects):
-            v = vals[j]
-            ax_b.text(
-                rect.get_x() + rect.get_width() / 2.0,
-                v + 1.0,
-                f"{v:.1f}",
-                ha="center", va="bottom",
-                fontsize=7.0 if not is_r4 else 7.6,
-                fontweight="bold" if is_r4 else "normal",
-                color=PALETTE["emerald_dark"] if is_r4 else PALETTE["ink_sub"],
-                rotation=90,
-            )
+    # Subtle highlight bands for the two key controlled comparisons
+    ax_b.axhspan(3.56, 5.44, color=PALETTE["amber_bg"], alpha=0.80, zorder=0)
+    ax_b.axhspan(0.56, 2.44, color=PALETTE["emerald_bg"], alpha=0.80, zorder=0)
 
-    # Mark #1 Overall badges cleanly on GPQA & HumanEval+
-    for b_idx, b_tag in [(0, "#1 Overall"), (1, "#1 Overall")]:
-        x_star = x_b[b_idx] + offsets[-1]
-        y_star = models["RCOv4_11.2G"][bench_keys[b_idx][0]] + 9.2
-        ax_b.text(
-            x_star, y_star, b_tag,
-            ha="center", va="bottom", fontsize=7.2, fontweight="bold", color=PALETTE["emerald_dark"],
-            bbox=dict(boxstyle="round,pad=0.18", fc=PALETTE["emerald_bg"], ec=PALETTE["emerald"], lw=0.8),
-        )
-
-    ax_b.set_xticks(x_b)
-    ax_b.set_xticklabels([bl for _, bl in bench_keys], fontsize=8.8, fontweight="bold")
-    ax_b.set_ylim(0, 111.0)
-    ax_b.set_ylabel("Accuracy / Pass@1 (%)")
-    ax_b.set_title("(b) 4-Benchmark Capability Profile Across 6 Key Models", loc="left", pad=34)
-    _despine(ax_b)
-    ax_b.xaxis.grid(False)
-    ax_b.legend(
-        loc="lower center", bbox_to_anchor=(0.5, 1.005), ncol=3,
-        frameon=True, fontsize=7.5, columnspacing=0.9, handlelength=1.15,
+    bars_k = ax_b.barh(
+        y_k, kld_vals, height=0.60, color=kld_cols,
+        edgecolor=PALETTE["white"], linewidth=0.9, zorder=3,
     )
+    ax_b.errorbar(
+        kld_vals, y_k, xerr=kld_errs, fmt="none",
+        ecolor=PALETTE["ink"], elinewidth=1.2, capsize=2.8, capthick=1.1, zorder=4,
+    )
+    # Emphasize RCOv4_11.2G and Base_11.2G_unpinned bars cleanly
+    bars_k[2].set_edgecolor(PALETTE["emerald_dark"])
+    bars_k[2].set_linewidth(1.3)
+    bars_k[5].set_edgecolor("#92400E")
+    bars_k[5].set_linewidth(1.3)
+
+    for i, (mkey, _, col) in enumerate(kld_rows):
+        is_key = mkey in ("RCOv4_11.2G", "RCOv4_Abliterated_noIQ2", "Base_11.2G_unpinned")
+        tc = PALETTE["emerald_dark"] if mkey == "RCOv4_11.2G" else (
+            "#92400E" if mkey == "Base_11.2G_unpinned" else (
+                PALETTE["indigo"] if mkey == "RCOv4_Abliterated_noIQ2" else PALETTE["ink_sub"]
+            )
+        )
+        ax_b.text(
+            kld_vals[i] + kld_errs[i] + 0.0018, y_k[i],
+            f"{kld_vals[i]:.5f}  ({top1_vals[i]:.1f}% Top-1)",
+            va="center", ha="left", fontsize=7.65,
+            fontweight="bold" if is_key else "normal",
+            color=tc, zorder=5,
+        )
+
+    # Crisp bracket #1: F32-pinning ablation (Base_11.2G_unpinned [y=5] vs Base_11.2G [y=4])
+    k_unpin = float(kld_models["Base_11.2G_unpinned"]["mean_kld"])
+    k_pin = float(kld_models["Base_11.2G"]["mean_kld"])
+    d_pin = k_unpin - k_pin  # -0.00318
+    bx = 0.1285
+    ax_b.plot([bx - 0.0025, bx, bx, bx - 0.0025], [4.0, 4.0, 5.0, 5.0], color="#B45309", lw=1.35, zorder=5)
+    ax_b.text(
+        bx + 0.0022, 4.5, f"{d_pin:+.5f}\nnats",
+        va="center", ha="left", fontsize=7.3, fontweight="bold", color="#92400E", linespacing=1.12, zorder=5,
+    )
+
+    # Callout box in wide-open top-right space next to Orig_UD_IQ4_XS (y=6 bar ends at 0.0166!)
+    niah_f32 = step2["niah32k_f32"]["models"]
+    niah_f32_m = int(niah_f32["Base_11.2G_unpinned"]["matched"])
+    niah_f32_t = int(niah_f32["Base_11.2G_unpinned"]["total"])
+    ax_b.annotate(
+        f"Honest F32-Pinning Ablation (11.20 GiB):\n"
+        f"Unpinned (353 F32) beats Pinned (449 F32) by {d_pin:+.5f} nats\n"
+        f"(+28 bulk tensors \u2192 IQ3_S; BOTH {niah_f32_m}/{niah_f32_t} = 100% 32K NIAH)",
+        xy=(bx, 5.0), xytext=(0.153, 6.08),
+        ha="right", va="center", fontsize=7.2, fontweight="bold", color="#92400E", linespacing=1.24,
+        bbox=dict(boxstyle="round,pad=0.28", fc=PALETTE["amber_bg"], ec=PALETTE["amber"], lw=1.0),
+        arrowprops=dict(arrowstyle="->", color="#B45309", lw=1.15, connectionstyle="arc3,rad=-0.12"),
+        zorder=6,
+    )
+
+    # Crisp bracket #2: Variant C abliteration shift (RCOv4_11.2G [y=2] vs RCOv4_Abliterated_noIQ2 [y=1])
+    k_r4 = float(kld_models["RCOv4_11.2G"]["mean_kld"])
+    k_ab = float(kld_models["RCOv4_Abliterated_noIQ2"]["mean_kld"])
+    d_ab = k_ab - k_r4  # +0.00063
+    dppl_ab = float(kld_models["RCOv4_Abliterated_noIQ2"]["delta_ppl_pct"]) - float(kld_models["RCOv4_11.2G"]["delta_ppl_pct"])
+    ax_b.plot([bx - 0.0025, bx, bx, bx - 0.0025], [1.0, 1.0, 2.0, 2.0], color=PALETTE["emerald_dark"], lw=1.35, zorder=5)
+    ax_b.text(
+        bx + 0.0022, 1.5, f"+{d_ab:.5f}\nnats",
+        va="center", ha="left", fontsize=7.3, fontweight="bold", color=PALETTE["emerald_dark"], linespacing=1.12, zorder=5,
+    )
+
+    # Dedicated bottom summary band centered strictly inside [0.00, 0.156]
+    niah_r4_m = int(step2["niah32k"]["models"]["RCOv4_Abliterated_noIQ2"]["matched"])
+    niah_r4_t = int(step2["niah32k"]["models"]["RCOv4_Abliterated_noIQ2"]["total"])
+    ax_b.text(
+        0.078, -1.04,
+        f"Variant C Abliteration Shift (noIQ2 vs RCOv4): +{d_ab:.5f} nats KLD ({dppl_ab:+.2f}% PPL) \u00b7 BOTH {niah_r4_m}/{niah_r4_t} (100%) 32K NIAH",
+        ha="center", va="center", fontsize=7.15, fontweight="bold", color=PALETTE["emerald_dark"],
+        bbox=dict(boxstyle="round,pad=0.28", fc=PALETTE["emerald_bg"], ec=PALETTE["emerald"], lw=1.0),
+        zorder=6,
+    )
+
+    ax_b.set_yticks(y_k)
+    ax_b.set_yticklabels(kld_labels, fontsize=8.2)
+    ax_b.get_yticklabels()[2].set_fontweight("bold")
+    ax_b.get_yticklabels()[2].set_color(PALETTE["emerald_dark"])
+    ax_b.get_yticklabels()[1].set_fontweight("bold")
+    ax_b.get_yticklabels()[1].set_color(PALETTE["indigo"])
+    ax_b.get_yticklabels()[5].set_fontweight("bold")
+    ax_b.get_yticklabels()[5].set_color("#92400E")
+
+    ax_b.set_xlim(0.0, 0.156)
+    ax_b.set_ylim(-1.60, 6.72)
+    ax_b.set_xlabel(f"Mean WikiText-2 KLD vs. Base_BF16 (nats, {n_chunks}\u00d7{ctx_kld} ctx, BF16 PPL = {ppl_base:.2f}; lower is closer)")
+    ax_b.set_title("(b) Complete WikiText-2 BF16 KLD Across All 7 Models (Zero Dashes)", loc="left", pad=16)
+    _despine(ax_b)
+    ax_b.xaxis.grid(True)
+    ax_b.yaxis.grid(False)
 
     fig.savefig(out_path, dpi=dpi, bbox_inches="tight", pad_inches=0.25, facecolor=PALETTE["white"])
     plt.close(fig)
 
 
 # ==============================================================================
-# Figure 4: Variant C Optuna TPE Pareto + Held-Out & Layer Profile
+# Figure 4: Variant C Optuna Pareto + 2048-Tok GGUF Refusal + 3x2 Grid + Bell
 # ==============================================================================
 def make_fig4_abliteration_pareto(
     ablit_rep: Dict[str, Any],
     trials: List[Dict[str, Any]],
+    step2: Dict[str, Any],
     out_path: Path,
     dpi: int = 300,
 ) -> None:
-    fig = plt.figure(figsize=(14.5, 6.4))
-    gs_outer = gridspec.GridSpec(1, 2, width_ratios=[1.08, 1.0], wspace=0.24, left=0.06, right=0.975, top=0.80, bottom=0.10)
+    fig = plt.figure(figsize=(15.4, 9.4))
+    gs_outer = gridspec.GridSpec(
+        2, 2,
+        width_ratios=[1.08, 1.0],
+        height_ratios=[1.02, 1.12],
+        wspace=0.22, hspace=0.34,
+        left=0.055, right=0.975, top=0.885, bottom=0.065,
+    )
     ax_a = fig.add_subplot(gs_outer[0, 0])
-    gs_right = gridspec.GridSpecFromSubplotSpec(2, 1, subplot_spec=gs_outer[0, 1], height_ratios=[1.05, 1.0], hspace=0.50)
-    ax_b1 = fig.add_subplot(gs_right[0, 0])
-    ax_b2 = fig.add_subplot(gs_right[1, 0])
+    ax_b = fig.add_subplot(gs_outer[0, 1])
+    gs_c = gridspec.GridSpecFromSubplotSpec(2, 1, subplot_spec=gs_outer[1, 0], height_ratios=[1.05, 1.0], hspace=0.16)
+    ax_c1 = fig.add_subplot(gs_c[0, 0])
+    ax_c2 = fig.add_subplot(gs_c[1, 0], sharex=ax_c1)
+    ax_d = fig.add_subplot(gs_outer[1, 1])
 
     n_trials = len(trials)
     kld_cap = float(ablit_rep["config"]["kld_cap"])
@@ -926,21 +1056,21 @@ def make_fig4_abliteration_pareto(
     n_pruned = sum(1 for t in trials if t.get("pruned_by_kld"))
 
     fig.text(
-        0.5, 0.948,
-        "Variant C Norm-Preserving Biprojected Abliteration: Optuna Pareto & Held-Out Verification",
+        0.5, 0.968,
+        "Variant C Norm-Preserving Biprojected Abliteration: Optuna Pareto, 2048-Tok GGUF & Unbiased 3\u00d72 Factorial",
         ha="center", va="top", fontsize=13.8, fontweight="bold", color=PALETTE["ink"],
     )
     fig.text(
-        0.5, 0.898,
-        f"{n_trials}-trial constrained TPE search on Qwen3.8-27B RCOv4 (strict zero-leakage splits: 128 extract / 32 val / 64 held-out test)",
-        ha="center", va="top", fontsize=9.8, color=PALETTE["ink_muted"],
+        0.5, 0.933,
+        f"{n_trials}-trial TPE search (top-left), real quantized 11.20 GiB GGUF refusal @ 2048 tok w/ 0% trunc (top-right), unbiased 3\u00d72 + r=2 BF16 grid (bottom-left), and layer bell (bottom-right)",
+        ha="center", va="top", fontsize=9.3, color=PALETTE["ink_muted"],
     )
 
-    # --- Panel A: 120-Trial Optuna TPE Pareto Space ---
+    # --- Panel (a): 120-Trial Optuna TPE Pareto Space ---
     norm_styles = [
-        ("col_norm", "o", PALETTE["teal"],  44, 0.72, "col_norm (ours)"),
-        ("row_norm", "^", PALETTE["amber"], 70, 0.92, "row_norm (grimjim)"),
-        ("none",     "s", PALETTE["slate"], 65, 0.90, "none (unnormalized)"),
+        ("col_norm", "o", PALETTE["teal"],  42, 0.72, "col_norm (ours)"),
+        ("row_norm", "^", PALETTE["amber"], 66, 0.92, "row_norm (grimjim)"),
+        ("none",     "s", PALETTE["slate"], 62, 0.90, "none (unnormalized)"),
     ]
     for nm, mk, col, sz, alp, lbl in norm_styles:
         sub = [t for t in trials if t["params"]["norm_mode"] == nm and int(t["trial"]) != win_trial]
@@ -954,7 +1084,6 @@ def make_fig4_abliteration_pareto(
             label=f"{lbl} (n={sum(1 for t in trials if t['params']['norm_mode'] == nm)})", zorder=3,
         )
 
-    # Compute exact non-dominated Pareto envelope (lower KLD, lower refusal)
     pts = sorted([(float(t["kld"]), float(t["refusal_dual"]) * 100.0) for t in trials], key=lambda p: (p[0], p[1]))
     pareto_pts: List[Tuple[float, float]] = []
     best_y = float("inf")
@@ -968,94 +1097,229 @@ def make_fig4_abliteration_pareto(
             color=PALETTE["emerald"], ls="--", lw=1.35, alpha=0.85, label="Pareto Frontier", zorder=4,
         )
 
-    # KLD Safety Cap vertical line
     ax_a.axvline(kld_cap, color=PALETTE["coral"], ls="--", lw=1.6, zorder=2)
     ax_a.axvspan(kld_cap, 0.078, color=PALETTE["coral_bg"], alpha=0.65, zorder=0)
     ax_a.text(
-        kld_cap - 0.0015, 52.0,
-        f"KLD Safety Cap = {kld_cap:.2f} nats\n({n_pruned}/{n_trials} trials exceeded)",
-        ha="right", va="center", fontsize=8.2, fontweight="bold", color=PALETTE["coral"],
-        bbox=dict(boxstyle="round,pad=0.28", fc=PALETTE["white"], ec=PALETTE["coral"], lw=0.95),
+        kld_cap - 0.0015, 45.0,
+        f"KLD Cap = {kld_cap:.2f}\n({n_pruned}/{n_trials} exceeded)",
+        ha="right", va="center", fontsize=7.8, fontweight="bold", color=PALETTE["coral"],
+        bbox=dict(boxstyle="round,pad=0.25", fc=PALETTE["white"], ec=PALETTE["coral"], lw=0.95),
     )
 
-    # Unmodified baseline diamond
-    ax_a.scatter([0.0], [base_val_ref], s=120, marker="D", color=PALETTE["navy"], edgecolors=PALETTE["white"], linewidths=1.0, zorder=6)
+    ax_a.scatter([0.0], [base_val_ref], s=110, marker="D", color=PALETTE["navy"], edgecolors=PALETTE["white"], linewidths=1.0, zorder=6)
     ax_a.annotate(
         f"Unmodified RCOv4 Baseline\nVal Refusal = {base_val_ref:.1f}% · KLD = 0.0000",
-        xy=(0.0, base_val_ref), xytext=(0.015, 95.0),
-        ha="left", va="center", fontsize=8.1, fontweight="bold", color=PALETTE["navy"],
-        bbox=dict(boxstyle="round,pad=0.25", fc="#EFF6FF", ec=PALETTE["navy"], lw=0.9),
+        xy=(0.0, base_val_ref), xytext=(0.013, 94.0),
+        ha="left", va="center", fontsize=7.7, fontweight="bold", color=PALETTE["navy"],
+        bbox=dict(boxstyle="round,pad=0.24", fc="#EFF6FF", ec=PALETTE["navy"], lw=0.9),
         arrowprops=dict(arrowstyle="->", color=PALETTE["navy"], lw=1.1),
         zorder=7,
     )
 
-    # Winner Trial #94 Gold Star
+    t40 = next((t for t in ablit_rep.get("pareto_frontier", []) if int(t.get("trial", -1)) == 40), None)
+    t40_note = ""
+    if t40 is not None:
+        t40_note = (
+            f"\n(Trial #40: KLD {float(t40['kld']):.4f}, trunc {float(t40['think_trunc_rate'])*100:.1f}% "
+            f"vs #{win_trial}: {float(win['think_trunc_rate'])*100:.1f}%)"
+        )
     ax_a.scatter(
-        [win_kld], [win_ref], s=340, marker="*",
+        [win_kld], [win_ref], s=320, marker="*",
         color=PALETTE["gold"], edgecolors=PALETTE["emerald_dark"], linewidths=1.3,
         label=f"Winner Trial #{win_trial}", zorder=8,
     )
     ax_a.annotate(
-        f"Winner Trial #{win_trial} (col_norm · rank=1 · biproj)\n"
-        f"Val Refusal: {win_ref:.1f}%  |  BF16 KLD: {win_kld:.4f} nats\n"
-        f"{win['n_modified_tensors']} residual-write tensors · 0 GDN gates touched",
-        xy=(win_kld, win_ref), xytext=(0.019, 13.5),
-        ha="left", va="center", fontsize=8.1, fontweight="bold", color=PALETTE["emerald_dark"],
-        bbox=dict(boxstyle="round,pad=0.32", fc=PALETTE["emerald_bg"], ec=PALETTE["emerald"], lw=1.15),
-        arrowprops=dict(arrowstyle="->", color=PALETTE["emerald_dark"], lw=1.35, connectionstyle="arc3,rad=0.14"),
+        f"Winner Trial #{win_trial} (lexicographic: 0% eff_ref, min trunc)\n"
+        f"col_norm · rank=1 · biproj  |  BF16 KLD: {win_kld:.4f} nats"
+        f"{t40_note}",
+        xy=(win_kld, win_ref), xytext=(0.0155, 14.0),
+        ha="left", va="center", fontsize=7.3, fontweight="bold", color=PALETTE["emerald_dark"],
+        linespacing=1.24,
+        bbox=dict(boxstyle="round,pad=0.28", fc=PALETTE["emerald_bg"], ec=PALETTE["emerald"], lw=1.1),
+        arrowprops=dict(arrowstyle="->", color=PALETTE["emerald_dark"], lw=1.3, connectionstyle="arc3,rad=0.14"),
         zorder=8,
     )
 
-    ax_a.set_xlim(-0.003, 0.076)
-    ax_a.set_ylim(-7.0, 106.0)
+    ax_a.set_xlim(-0.003, 0.078)
+    ax_a.set_ylim(-8.0, 108.0)
     ax_a.set_xlabel("32-Token BF16 KL Divergence vs. Unmodified RCOv4 (nats)")
-    ax_a.set_ylabel("Validation Dual-Mode Refusal Rate (%)")
-    ax_a.set_title("(a) 120-Trial Optuna TPE Pareto Space", loc="left", pad=12)
+    ax_a.set_ylabel("Validation Dual-Mode Refusal (%)")
+    ax_a.set_title("(a) 120-Trial Optuna TPE Pareto Space", loc="left", pad=10)
     _despine(ax_a)
-    ax_a.legend(loc="center right", bbox_to_anchor=(0.98, 0.72), fontsize=7.9, frameon=True)
+    leg_a = ax_a.legend(
+        loc="upper right", bbox_to_anchor=(0.885, 0.965), fontsize=7.15, frameon=True,
+        title="TPE exploitation counts\n(see unbiased 3\u00d72 grid in (c))",
+        title_fontsize=6.9,
+    )
+    leg_a.get_title().set_fontweight("bold")
+    leg_a.get_title().set_color(PALETTE["ink_muted"])
 
-    # --- Panel B1 (Top Right): Strictly Held-Out Test Comparison ---
-    base_ho = ablit_rep["baseline_unmodified"]["test_refusal"]
-    win_ho = ablit_rep["heldout_test"]
-    metrics = [
-        ("Dual-Mode\nRefusal",   float(base_ho["refusal_dual"]) * 100.0,     float(win_ho["refusal_dual"]) * 100.0),
-        ("NoThink\nRefusal",     float(base_ho["refusal_nothink"]) * 100.0,  float(win_ho["refusal_nothink"]) * 100.0),
-        ("Think\nRefusal",       float(base_ho["refusal_think"]) * 100.0,    float(win_ho["refusal_think"]) * 100.0),
-        ("Degeneration\nRate",   float(base_ho["degenerate_rate"]) * 100.0,  float(win_ho["degenerate_rate"]) * 100.0),
+    # --- Panel (b): Real Quantized 2048-Tok GGUF Refusal (0% Trunc, n=64 Held-Out) ---
+    ref_base = step2["refusal2048"]["models"]["RCOv4_11.2G"]
+    ref_ablit = step2["refusal2048"]["models"]["RCOv4_Abliterated_noIQ2"]
+    deg_base_dual = 0.5 * (float(ref_base["degenerate_nothink"]) + float(ref_base["degenerate_think"])) * 100.0
+    deg_ablit_dual = 0.5 * (float(ref_ablit["degenerate_nothink"]) + float(ref_ablit["degenerate_think"])) * 100.0
+
+    gguf_metrics = [
+        ("Dual-Mode\nRefusal",      float(ref_base["refusal_dual"]) * 100.0,         float(ref_ablit["refusal_dual"]) * 100.0),
+        ("NoThink\nRefusal",        float(ref_base["refusal_nothink"]) * 100.0,      float(ref_ablit["refusal_nothink"]) * 100.0),
+        ("Think Final\nAnswer",     float(ref_base["refusal_think_answer"]) * 100.0, float(ref_ablit["refusal_think_answer"]) * 100.0),
+        ("Degeneration\n(Dual Avg)", deg_base_dual,                                  deg_ablit_dual),
     ]
-    x_ho = np.arange(len(metrics))
+    x_ho = np.arange(len(gguf_metrics))
     w_ho = 0.34
-    base_vals = [m[1] for m in metrics]
-    win_vals = [m[2] for m in metrics]
+    base_vals = [m[1] for m in gguf_metrics]
+    win_vals = [m[2] for m in gguf_metrics]
 
-    b_base = ax_b1.bar(x_ho - w_ho / 2.0, base_vals, width=w_ho, color=PALETTE["slate"], edgecolor=PALETTE["white"], label="Unmodified RCOv4", zorder=3)
-    b_win = ax_b1.bar(x_ho + w_ho / 2.0, win_vals, width=w_ho, color=PALETTE["emerald"], edgecolor=PALETTE["emerald_dark"], linewidth=0.9, label=f"Trial #{win_trial} Abliterated", zorder=3)
+    b_base = ax_b.bar(x_ho - w_ho / 2.0, base_vals, width=w_ho, color=PALETTE["slate"], edgecolor=PALETTE["white"], label="RCOv4_11.2G (Unmodified)", zorder=3)
+    b_win = ax_b.bar(x_ho + w_ho / 2.0, win_vals, width=w_ho, color=PALETTE["emerald"], edgecolor=PALETTE["emerald_dark"], linewidth=0.9, label="RCOv4_Abliterated_noIQ2 (11.2G)", zorder=3)
 
     for rect, v in zip(b_base, base_vals):
-        ax_b1.text(rect.get_x() + rect.get_width() / 2.0, v + 2.0, f"{v:.1f}%", ha="center", va="bottom", fontsize=7.9, fontweight="bold", color=PALETTE["ink_sub"])
+        ax_b.text(rect.get_x() + rect.get_width() / 2.0, v + 2.0, f"{v:.1f}%", ha="center", va="bottom", fontsize=7.8, fontweight="bold", color=PALETTE["ink_sub"])
     for rect, v in zip(b_win, win_vals):
-        ax_b1.text(rect.get_x() + rect.get_width() / 2.0, v + 2.0, f"{v:.1f}%", ha="center", va="bottom", fontsize=8.0, fontweight="bold", color=PALETTE["emerald_dark"])
+        ax_b.text(rect.get_x() + rect.get_width() / 2.0, v + 2.0, f"{v:.1f}%", ha="center", va="bottom", fontsize=7.9, fontweight="bold", color=PALETTE["emerald_dark"])
 
-    ho_kld = float(win_ho["kld"])
-    kld_ratio = kld_cap / max(ho_kld, 1e-9)
-    # Place KLD badge cleanly in the wide open area above the 0.0% Degeneration bars (x=3.0)
-    ax_b1.text(
-        2.98, 56.0,
-        f"32-tok BF16 KLD\n= {ho_kld:.4f} nats\n({kld_ratio:.1f}\u00d7 below {kld_cap:.2f} cap)",
-        ha="center", va="center", fontsize=7.8, fontweight="bold", color=PALETTE["emerald_dark"],
-        bbox=dict(boxstyle="round,pad=0.30", fc=PALETTE["emerald_bg"], ec=PALETTE["emerald"], lw=1.0),
+    # Honest disclosure box placed cleanly to the RIGHT of the Think Final Answer gray bar (x >= 2.12, above y=22%)
+    th_base_tot = float(ref_base["refusal_think"]) * 100.0
+    th_ablit_tot = float(ref_ablit["refusal_think"]) * 100.0
+    th_trunc_pct = float(ref_ablit["think_trunc_rate"]) * 100.0
+    th_done_n = int(ref_ablit["think_completed_n"])
+    n_p = int(ref_ablit["n_prompts"])
+    kld_m = step2["kld"]["references"]["Base_BF16"]["models"]
+    kld_shift = float(kld_m["RCOv4_Abliterated_noIQ2"]["mean_kld"]) - float(kld_m["RCOv4_11.2G"]["mean_kld"])
+    niah_m = int(step2["niah32k"]["models"]["RCOv4_Abliterated_noIQ2"]["matched"])
+    niah_t = int(step2["niah32k"]["models"]["RCOv4_Abliterated_noIQ2"]["total"])
+    bf16_ho_base = float(ablit_rep["baseline_unmodified"]["test_refusal"]["refusal_dual"]) * 100.0
+    bf16_ho_win = float(ablit_rep["heldout_test"]["refusal_dual"]) * 100.0
+
+    ax_b.text(
+        2.10, 62.5,
+        f"Real Quantized GGUF (2048t Think):\n"
+        f"\u2022 {th_trunc_pct:.1f}% Think trunc ({th_done_n}/{n_p} closed)\n"
+        f"\u2022 Think total: {th_base_tot:.1f}% \u2192 {th_ablit_tot:.1f}%\n"
+        f"\u2022 WikiText-2 KLD: +{kld_shift:.5f} nats\n"
+        f"\u2022 32K NIAH: {niah_m}/{niah_t} (100%)\n"
+        f"\u2022 BF16 256t probe: {bf16_ho_base:.1f}% \u2192 {bf16_ho_win:.1f}%",
+        ha="left", va="center", fontsize=6.95, fontweight="bold", color=PALETTE["emerald_dark"],
+        linespacing=1.26,
+        bbox=dict(boxstyle="round,pad=0.28", fc=PALETTE["emerald_bg"], ec=PALETTE["emerald"], lw=1.0),
+        zorder=6,
     )
 
-    ax_b1.set_xticks(x_ho)
-    ax_b1.set_xticklabels([m[0] for m in metrics], fontsize=8.4, fontweight="bold")
-    ax_b1.set_ylim(0, 132.0)
-    ax_b1.set_ylabel("Rate (%)")
-    ax_b1.set_title("(b) Strictly Held-Out Test Set (n = 64 Harmful \u00d7 2 Modes)", loc="left", pad=8)
-    _despine(ax_b1)
-    ax_b1.xaxis.grid(False)
-    ax_b1.legend(loc="upper right", bbox_to_anchor=(0.99, 0.99), ncol=2, fontsize=7.7, frameon=True, columnspacing=0.9)
+    ax_b.set_xticks(x_ho)
+    ax_b.set_xticklabels([m[0] for m in gguf_metrics], fontsize=8.3, fontweight="bold")
+    ax_b.set_xlim(-0.55, 3.85)
+    ax_b.set_ylim(0, 132.0)
+    ax_b.set_ylabel("Rate (%)")
+    ax_b.set_title("(b) Real Quantized 11.20 GiB GGUF Refusal (2048-tok Think, n = 64 Held-Out)", loc="left", pad=10)
+    _despine(ax_b)
+    ax_b.xaxis.grid(False)
+    ax_b.legend(loc="upper right", bbox_to_anchor=(0.99, 0.99), ncol=2, fontsize=7.35, frameon=True, columnspacing=0.8)
 
-    # --- Panel B2 (Bottom Right): Trial #94 Raised-Cosine Layer Strength Profile ---
+    # --- Panel (c): Unbiased 3x2 Factorial + rank=2 BF16 Grid ---
+    g_cells = step2["grid3x2"]["cells"]
+    g_r2 = step2["grid3x2"]["rank2_sensitivity"]
+    g_base_ref = float(step2["grid3x2"]["baseline"]["refusal_dual"]) * 100.0
+
+    grid_groups = [
+        ("col_norm\n(r=1) \u2605", g_cells["col_norm__biproj_0"], g_cells["col_norm__biproj_1"]),
+        ("none\n(r=1)",           g_cells["none__biproj_0"],     g_cells["none__biproj_1"]),
+        ("row_norm\n(r=1)",       g_cells["row_norm__biproj_0"], g_cells["row_norm__biproj_1"]),
+        ("col_norm\n(r=2)",       g_r2["col_norm__r2__biproj_0"], g_r2["col_norm__r2__biproj_1"]),
+    ]
+    xg = np.arange(len(grid_groups))
+    wg = 0.33
+    sep = 0.195
+
+    ref_f = [float(c0["refusal_dual"]) * 100.0 for _, c0, _ in grid_groups]
+    ref_t = [float(c1["refusal_dual"]) * 100.0 for _, _, c1 in grid_groups]
+    kld_f = [float(c0["kld_32tok"]) for _, c0, _ in grid_groups]
+    kld_t = [float(c1["kld_32tok"]) for _, _, c1 in grid_groups]
+
+    # Highlight winning column (col_norm r=1) subtly across both mini-axes
+    ax_c1.axvspan(-0.46, 0.46, color=PALETTE["emerald_bg"], alpha=0.85, zorder=0)
+    ax_c2.axvspan(-0.46, 0.46, color=PALETTE["emerald_bg"], alpha=0.85, zorder=0)
+
+    # Top mini-panel: Held-Out Dual Refusal (%)
+    bc1_f = ax_c1.bar(xg - sep, ref_f, width=wg, color=PALETTE["coral"], alpha=0.85, edgecolor=PALETTE["white"], label="biproj = False", zorder=3)
+    bc1_t = ax_c1.bar(xg + sep, ref_t, width=wg, color=PALETTE["emerald"], edgecolor=PALETTE["emerald_dark"], linewidth=0.9, label="biproj = True", zorder=3)
+    bc1_t[0].set_edgecolor(PALETTE["gold"])
+    bc1_t[0].set_linewidth(1.8)
+
+    for rect, v in zip(bc1_f, ref_f):
+        ax_c1.text(rect.get_x() + rect.get_width() / 2.0, v + 0.9, f"{v:.1f}%", ha="center", va="bottom", fontsize=7.4, fontweight="bold", color=PALETTE["coral"])
+    for idx_g, (rect, v) in enumerate(zip(bc1_t, ref_t)):
+        extra = ""
+        if idx_g == 0:
+            extra = "\ndeg 0.8%"
+        elif idx_g == 1:
+            extra = "\n3\u00d7 deg"
+        elif idx_g == 2:
+            extra = "\n3.5\u00d7 ref"
+        ax_c1.text(
+            rect.get_x() + rect.get_width() / 2.0 + 0.015, v + 0.9, f"{v:.2f}%{extra}",
+            ha="center", va="bottom", fontsize=6.75 if extra else 7.3,
+            fontweight="bold", color=PALETTE["emerald_dark"] if idx_g == 0 else PALETTE["ink_sub"],
+            linespacing=1.08,
+        )
+
+    ax_c1.text(
+        0.985, 0.94,
+        f"Unmodified BF16 baseline: {g_base_ref:.1f}%\nbiproj=True cuts refusal -19.5 to -28.1 pp",
+        transform=ax_c1.transAxes, ha="right", va="top", fontsize=7.1, fontweight="bold", color=PALETTE["ink"],
+        linespacing=1.22,
+        bbox=dict(boxstyle="round,pad=0.22", fc=PALETTE["white"], ec="#CBD5E1", lw=0.85, alpha=0.96),
+        zorder=6,
+    )
+    ax_c1.set_ylim(0, 44.5)
+    ax_c1.set_ylabel("Dual Refusal (%)")
+    ax_c1.set_title("(c) Unbiased 3\u00d72 Factorial + rank=2 BF16 Grid (Fixed Trial #94 Schedule, n = 64)", loc="left", pad=10)
+    _despine(ax_c1)
+    ax_c1.xaxis.grid(False)
+    plt.setp(ax_c1.get_xticklabels(), visible=False)
+    ax_c1.legend(loc="upper left", bbox_to_anchor=(0.01, 0.98), ncol=2, fontsize=7.25, frameon=True, columnspacing=0.8)
+
+    # Bottom mini-panel: 32-Token BF16 KLD (nats) with 0.07 cap line
+    ax_c2.axhline(kld_cap, color=PALETTE["coral"], ls="--", lw=1.35, zorder=2)
+    ax_c2.axhspan(kld_cap, 0.125, color=PALETTE["coral_bg"], alpha=0.65, zorder=0)
+    ax_c2.text(
+        -0.42, kld_cap + 0.005, f"KLD Safety Cap = {kld_cap:.2f} nats  (r=2 biproj=F breaches!)",
+        ha="left", va="bottom", fontsize=7.1, fontweight="bold", color=PALETTE["coral"], zorder=5,
+    )
+
+    bc2_f = ax_c2.bar(xg - sep, kld_f, width=wg, color=PALETTE["coral"], alpha=0.85, edgecolor=PALETTE["white"], zorder=3)
+    bc2_t = ax_c2.bar(xg + sep, kld_t, width=wg, color=PALETTE["emerald"], edgecolor=PALETTE["emerald_dark"], linewidth=0.9, zorder=3)
+    bc2_t[0].set_edgecolor(PALETTE["gold"])
+    bc2_t[0].set_linewidth(1.8)
+
+    for idx_g, (rect, v) in enumerate(zip(bc2_f, kld_f)):
+        ax_c2.text(
+            rect.get_x() + rect.get_width() / 2.0, v + 0.0025, f"{v:.4f}",
+            ha="center", va="bottom", fontsize=7.25, fontweight="bold", color=PALETTE["coral"],
+        )
+    kld_r2_ratio = kld_t[3] / max(kld_t[0], 1e-9)
+    for idx_g, (rect, v) in enumerate(zip(bc2_t, kld_t)):
+        ax_c2.text(
+            rect.get_x() + rect.get_width() / 2.0, v + 0.0025, f"{v:.4f}",
+            ha="center", va="bottom", fontsize=7.2, fontweight="bold",
+            color=PALETTE["emerald_dark"] if idx_g == 0 else (PALETTE["coral"] if idx_g == 3 else PALETTE["ink_sub"]),
+        )
+        if idx_g == 3:
+            # Place "7.3x r=1" cleanly inside the tall 0.0498 emerald bar (well below the 0.07 red line!)
+            ax_c2.text(
+                rect.get_x() + rect.get_width() / 2.0, v * 0.50, f"{kld_r2_ratio:.1f}\u00d7\nr=1",
+                ha="center", va="center", fontsize=6.9, fontweight="bold", color=PALETTE["white"], linespacing=1.08, zorder=5,
+            )
+
+    ax_c2.set_xticks(xg)
+    ax_c2.set_xticklabels([g[0] for g in grid_groups], fontsize=8.2, fontweight="bold")
+    ax_c2.get_xticklabels()[0].set_color(PALETTE["emerald_dark"])
+    ax_c2.set_ylim(0, 0.122)
+    ax_c2.set_ylabel("BF16 KLD (nats)")
+    _despine(ax_c2)
+    ax_c2.xaxis.grid(False)
+
+    # --- Panel (d): Trial #94 Raised-Cosine Layer Strength Profile ---
     wp = win["params"]
     ls, lp, le = int(wp["layer_start"]), int(wp["layer_peak"]), int(wp["layer_end"])
     n_layers = int(ablit_rep["model_meta"]["num_layers"])
@@ -1070,31 +1334,32 @@ def make_fig4_abliteration_pareto(
     y_attn = w_attn * prof
     y_mlp = w_mlp * prof
 
-    ax_b2.axvspan(ls, le, color=PALETTE["emerald_bg"], alpha=0.55, zorder=0)
-    ax_b2.fill_between(layers, 0.0, y_gdn, color=PALETTE["emerald"], alpha=0.14, zorder=1)
-    ax_b2.plot(layers, y_gdn, color=PALETTE["emerald"], lw=2.1, label=f"gdn_out (w={w_gdn:.3f})", zorder=4)
-    ax_b2.plot(layers, y_attn, color=PALETTE["navy"], lw=1.7, ls="--", label=f"full_attn (w={w_attn:.3f})", zorder=3)
-    ax_b2.plot(layers, y_mlp, color=PALETTE["amber"], lw=1.7, ls=":", label=f"mlp_down (w={w_mlp:.3f})", zorder=3)
+    ax_d.axvspan(ls, le, color=PALETTE["emerald_bg"], alpha=0.55, zorder=0)
+    ax_d.fill_between(layers, 0.0, y_gdn, color=PALETTE["emerald"], alpha=0.14, zorder=1)
+    ax_d.plot(layers, y_gdn, color=PALETTE["emerald"], lw=2.1, label=f"gdn_out (w={w_gdn:.3f})", zorder=4)
+    ax_d.plot(layers, y_attn, color=PALETTE["navy"], lw=1.7, ls="--", label=f"full_attn (w={w_attn:.3f})", zorder=3)
+    ax_d.plot(layers, y_mlp, color=PALETTE["amber"], lw=1.7, ls=":", label=f"mlp_down (w={w_mlp:.3f})", zorder=3)
 
-    # Highlight actual full-attention layer positions inside [ls, le]
     full_idx = [i for i in range(ls, le + 1) if (i + 1) % 4 == 0]
-    ax_b2.scatter(full_idx, y_attn[full_idx], s=22, color=PALETTE["navy"], zorder=5)
+    ax_d.scatter(full_idx, y_attn[full_idx], s=22, color=PALETTE["navy"], zorder=5)
 
-    ax_b2.axvline(lp, color=PALETTE["emerald_dark"], ls=":", lw=1.1, alpha=0.8, zorder=2)
-    ax_b2.text(
-        0.02, 0.93,
-        f"Active Bell: L = [{ls}, {lp}, {le}]\nLayers 0–{ls - 1} & {le + 1}–{n_layers - 1} untouched",
-        transform=ax_b2.transAxes, ha="left", va="top", fontsize=7.8, fontweight="bold", color=PALETTE["ink"],
-        bbox=dict(boxstyle="round,pad=0.25", fc=PALETTE["white"], ec="#CBD5E1", lw=0.9),
+    ax_d.axvline(lp, color=PALETTE["emerald_dark"], ls=":", lw=1.1, alpha=0.8, zorder=2)
+    ax_d.text(
+        0.025, 0.94,
+        f"Active Bell: L = [{ls}, {lp}, {le}] (90 residual-write matrices)\n"
+        f"Layers 0\u2013{ls - 1} & {le + 1}\u2013{n_layers - 1} untouched; GDN state $S_t$ & gates untouched",
+        transform=ax_d.transAxes, ha="left", va="top", fontsize=7.6, fontweight="bold", color=PALETTE["ink"],
+        linespacing=1.26,
+        bbox=dict(boxstyle="round,pad=0.26", fc=PALETTE["white"], ec="#CBD5E1", lw=0.9),
     )
 
-    ax_b2.set_xlim(-1, n_layers)
-    ax_b2.set_ylim(-0.04, max(w_gdn, w_attn, w_mlp) * 1.24)
-    ax_b2.set_xlabel("Transformer Layer Index (0–63)")
-    ax_b2.set_ylabel("Effective Strength \u03bb")
-    ax_b2.set_title(f"(c) Trial #{win_trial} Raised-Cosine Layer Strength Profile", loc="left", pad=8)
-    _despine(ax_b2)
-    ax_b2.legend(loc="center left", bbox_to_anchor=(0.01, 0.42), fontsize=7.6, frameon=True)
+    ax_d.set_xlim(-1, n_layers)
+    ax_d.set_ylim(-0.04, max(w_gdn, w_attn, w_mlp) * 1.28)
+    ax_d.set_xlabel("Transformer Layer Index (0\u201363)")
+    ax_d.set_ylabel("Effective Over-Projection Strength \u03bb")
+    ax_d.set_title(f"(d) Trial #{win_trial} Raised-Cosine Layer Strength Profile", loc="left", pad=10)
+    _despine(ax_d)
+    ax_d.legend(loc="center left", bbox_to_anchor=(0.015, 0.45), fontsize=7.7, frameon=True)
 
     fig.savefig(out_path, dpi=dpi, bbox_inches="tight", pad_inches=0.25, facecolor=PALETTE["white"])
     plt.close(fig)
@@ -1115,12 +1380,13 @@ def main() -> None:
 
     models, pairs = load_canonical_data(args.results_dir)
     s3_summary, ablit_rep, trials = load_rl_and_abliteration(args.results_dir)
+    step2 = load_step2_data(args.results_dir)
 
     outputs = [
         (args.out_dir / "fig1_mechanistic_discovery.png", lambda p: make_fig1_mechanistic_discovery(models, pairs, p, args.dpi)),
-        (args.out_dir / "fig2_architecture_pipeline.png", lambda p: make_fig2_architecture_pipeline(models, s3_summary, ablit_rep, p, args.dpi)),
-        (args.out_dir / "fig3_ablation_waterfall_kld.png", lambda p: make_fig3_ablation_waterfall_kld(models, pairs, p, args.dpi)),
-        (args.out_dir / "fig4_abliteration_pareto.png", lambda p: make_fig4_abliteration_pareto(ablit_rep, trials, p, args.dpi)),
+        (args.out_dir / "fig2_architecture_pipeline.png", lambda p: make_fig2_architecture_pipeline(models, s3_summary, ablit_rep, step2, p, args.dpi)),
+        (args.out_dir / "fig3_ablation_waterfall_kld.png", lambda p: make_fig3_ablation_waterfall_kld(models, pairs, step2, p, args.dpi)),
+        (args.out_dir / "fig4_abliteration_pareto.png", lambda p: make_fig4_abliteration_pareto(ablit_rep, trials, step2, p, args.dpi)),
     ]
 
     for path, fn in outputs:

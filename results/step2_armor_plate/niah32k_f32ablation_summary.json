@@ -1,0 +1,90 @@
+{
+  "lengths": [
+    4096,
+    8192,
+    16384,
+    32768
+  ],
+  "depths": [
+    0.1,
+    0.3,
+    0.5,
+    0.7,
+    0.9
+  ],
+  "n_cases": 20,
+  "needles_per_case": 3,
+  "total_needles": 60,
+  "models": {
+    "Base_11.2G": {
+      "status": "ok",
+      "path": "Qwen3.8-27B-Base-DP-11.2GiB.gguf",
+      "size_gib": 11.2,
+      "matched": 60,
+      "total": 60,
+      "overall_recall_pct": 100.0,
+      "by_length": {
+        "4096": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 3801.2
+        },
+        "8192": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 7225.8
+        },
+        "16384": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 14331.6
+        },
+        "32768": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 28856.6
+        }
+      },
+      "wall_sec": 74.9
+    },
+    "Base_11.2G_unpinned": {
+      "status": "ok",
+      "path": "Qwen3.8-27B-Base-11.2GiB-unpinned.gguf",
+      "size_gib": 11.2,
+      "matched": 60,
+      "total": 60,
+      "overall_recall_pct": 100.0,
+      "by_length": {
+        "4096": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 3801.2
+        },
+        "8192": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 7225.8
+        },
+        "16384": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 14331.6
+        },
+        "32768": {
+          "matched": 15,
+          "total": 15,
+          "recall_pct": 100.0,
+          "avg_actual_tokens": 28856.6
+        }
+      },
+      "wall_sec": 76.2
+    }
+  }
+}
